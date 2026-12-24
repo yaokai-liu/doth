@@ -1,0 +1,44 @@
+{
+	"schemaVersion": 1,
+	"id": "doth",
+	"version": "${version}",
+	"name": "Dust Of The History",
+	"description": "Add weathered hourglasses, dust-sealed scrolls, and archaeological exploration mechanics to Minecraft.",
+	"authors": [
+		"Yiko Loi"
+	],
+	"contact": {
+		"homepage": "https://fabricmc.net/",
+		"sources": "https://github.com/FabricMC/fabric-example-mod"
+	},
+	"license": "AGPL-3.0",
+	"icon": {
+        "1024": "assets/doth/icon1024.png",
+        "512": "assets/doth/icon512.png",
+        "256": "assets/doth/icon256.png",
+        "128": "assets/doth/icon128.png",
+        "64": "assets/doth/icon64.png"
+    },
+	"environment": "*",
+	"entrypoints": {
+		"main": [
+			"loi.doth.Doth"
+		],
+		"client": [
+			"loi.doth.client.DothClient"
+		]
+	},
+	"mixins": [
+		"doth.mixins.json",
+		{
+			"config": "doth.client.mixins.json",
+			"environment": "client"
+		}
+	],
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.4",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}

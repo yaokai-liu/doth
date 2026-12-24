@@ -1,0 +1,541 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>DOTH 1px=1Chunk Visualizer</title>
+    <style>
+        :root { color-scheme: dark; --bg: #0c0f14; --bar: #151a22; --panel: rgba(21, 26, 34, 0.88); --line: #2b3342; --fg: #e7ecf3; --muted: #98a4b8; --accent: #7cc4fa; }
+        * { box-sizing: border-box; }
+        html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: var(--bg); color: var(--fg); font-family: system-ui, -apple-system, sans-serif; }
+        body { display: flex; flex-direction: column; }
+        .bar {
+            flex: 0 0 auto;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            align-items: center;
+            padding: 8px 12px;
+            background: var(--bar);
+            border-bottom: 1px solid var(--line);
+            z-index: 10;
+        }
+        input, button {
+            background: #1b222d;
+            color: var(--fg);
+            border: 1px solid var(--line);
+            border-radius: 6px;
+            padding: 5px 9px;
+            font-size: 13px;
+        }
+        button { cursor: pointer; }
+        button.active { border-color: var(--accent); color: var(--accent); background: #202d40; }
+        .muted { color: var(--muted); font-size: 12px; display: inline-flex; align-items: center; gap: 4px; }
+        .viewport {
+            position: relative;
+            flex: 1 1 auto;
+            width: 100%;
+            overflow: hidden;
+            background: var(--bg);
+            user-select: none;
+            cursor: grab;
+        }
+        .viewport.dragging { cursor: grabbing; }
+        .viewport canvas {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            display: block;
+            pointer-events: none;
+        }
+        .hud {
+            position: absolute;
+            left: 12px;
+            right: 12px;
+            bottom: 12px;
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: space-between;
+            align-items: flex-end;
+            gap: 10px;
+            pointer-events: none;
+            z-index: 5;
+        }
+        .overlay {
+            pointer-events: auto;
+            background: var(--panel);
+            backdrop-filter: blur(6px);
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            padding: 8px 10px;
+            font-size: 12px;
+            max-width: 100%;
+        }
+        .legend { display: flex; flex-wrap: wrap; gap: 6px; }
+        .chip { border: 1px solid var(--line); border-radius: 4px; padding: 2px 6px; background: rgba(12, 15, 20, 0.65); }
+        .dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
+    </style>
+</head>
+<body>
+<header class="bar">
+    <strong>DOTH · 1px = 1Chunk</strong>
+    <label class="muted">Seed <input id="seed" type="number" value="123456789" style="width:120px" /></label>
+    <button id="rand">随机</button>
+    <button class="layer active" data-layer="polity">Polity 疆域</button>
+    <button class="layer" data-layer="culture">文化分布</button>
+    <button class="layer" data-layer="biome">群系底图</button>
+    <label class="muted">纪元 E<span id="eraVal">0</span> <input id="era" type="range" min="0" max="4" value="0" style="width:90px" /></label>
+    <label class="muted"><input id="showBorders" type="checkbox" checked /> 边界线</label>
+    <label class="muted"><input id="showSites" type="checkbox" checked /> 遗迹像素</label>
+    <label class="muted"><input id="showGrid" type="checkbox" checked /> 区块网格</label>
+    <button id="resetView">回到原点</button>
+    <span id="zoomLabel" class="muted">6.00px/Chunk</span>
+</header>
+
+<main class="viewport" id="viewport">
+    <canvas id="mapCanvas"></canvas>
+    <canvas id="gridCanvas"></canvas>
+    <div class="hud">
+        <div id="hoverInfo" class="overlay muted">正在加载瓦片...</div>
+        <div id="legend" class="overlay legend"></div>
+    </div>
+</main>
+
+<script>
+    const viewport = document.getElementById('viewport');
+    const mapCanvas = document.getElementById('mapCanvas');
+    const gridCanvas = document.getElementById('gridCanvas');
+    const mapCtx = mapCanvas.getContext('2d', { alpha: false });
+    const gridCtx = gridCanvas.getContext('2d');
+    const hoverInfo = document.getElementById('hoverInfo');
+
+    const TILE_SAMPLES = 64;
+    const MIN_ZOOM = 2.0;
+    const MAX_ZOOM = 28;
+
+    let layer = 'polity';
+    let zoom = 6;
+    let camX = 0;
+    let camZ = 0;
+    let vpW = 1;
+    let vpH = 1;
+    let rafId = 0;
+    let drag = null;
+
+    const tileCache = new Map();
+    let metaSnapshot = null;
+
+    const SITE_INFO = {
+        1: { name: 'SIEGE_KEEP (边关)', rgb: [255, 214, 102] },
+        2: { name: 'FROST_VAULT (冰洞)', rgb: [180, 245, 255] },
+        3: { name: 'SUNKEN_ARCHIVE (海岸)', rgb: [255, 140, 210] }
+    };
+
+    window.addEventListener('error', e => {
+        hoverInfo.textContent = `前端错误: ${e.message}`;
+    });
+
+    function hexToRgb(hex) {
+        const v = parseInt(hex.slice(1), 16);
+        return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+    }
+
+    function currentStep() {
+        return 1;
+    }
+
+    function styleSignature() {
+        const borders = document.getElementById('showBorders').checked ? 1 : 0;
+        const sites = document.getElementById('showSites').checked ? 1 : 0;
+        return `${layer}|${borders}|${sites}`;
+    }
+
+    function syncViewportSize() {
+        const rect = viewport.getBoundingClientRect();
+        vpW = Math.max(1, Math.round(rect.width));
+        vpH = Math.max(1, Math.round(rect.height));
+        const dpr = window.devicePixelRatio || 1;
+        for (const c of [mapCanvas, gridCanvas]) {
+            c.width = Math.round(vpW * dpr);
+            c.height = Math.round(vpH * dpr);
+        }
+        mapCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        gridCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        scheduleDraw();
+        requestVisibleTiles();
+    }
+
+    function scheduleDraw() {
+        if (rafId) return;
+        rafId = requestAnimationFrame(() => {
+            rafId = 0;
+            renderFrame();
+        });
+    }
+
+    function pruneFarTiles(visibleCount) {
+        const maxKeep = Math.max(600, visibleCount * 3);
+        if (tileCache.size <= maxKeep) return;
+
+        const candidates = [];
+        for (const [key, entry] of tileCache.entries()) {
+            const cx = (entry.tx + 0.5) * TILE_SAMPLES;
+            const cz = (entry.tz + 0.5) * TILE_SAMPLES;
+            const distSq = (cx - camX) * (cx - camX) + (cz - camZ) * (cz - camZ);
+            candidates.push({ key, distSq });
+        }
+        candidates.sort((a, b) => b.distSq - a.distSq);
+        const removeCount = tileCache.size - maxKeep;
+        for (let i = 0; i < removeCount; i++) {
+            tileCache.delete(candidates[i].key);
+        }
+    }
+
+    function requestVisibleTiles() {
+        const seed = document.getElementById('seed').value;
+        const era = document.getElementById('era').value;
+        document.getElementById('eraVal').textContent = era;
+
+        const step = currentStep();
+        const tileChunks = TILE_SAMPLES * step;
+        const minX = camX - vpW / (2 * zoom);
+        const maxX = camX + vpW / (2 * zoom);
+        const minZ = camZ - vpH / (2 * zoom);
+        const maxZ = camZ + vpH / (2 * zoom);
+
+        const minTx = Math.floor(minX / tileChunks);
+        const maxTx = Math.floor(maxX / tileChunks);
+        const minTz = Math.floor(minZ / tileChunks);
+        const maxTz = Math.floor(maxZ / tileChunks);
+        const visibleCount = (maxTx - minTx + 1) * (maxTz - minTz + 1);
+
+        for (let tz = minTz; tz <= maxTz; tz++) {
+            for (let tx = minTx; tx <= maxTx; tx++) {
+                const key = `${seed}|${era}|${step}|${tx}|${tz}`;
+                if (tileCache.has(key)) continue;
+
+                const entry = { raw: null, canvas: null, builtSig: '', tx, tz, step };
+                tileCache.set(key, entry);
+
+                const ox = tx * tileChunks;
+                const oz = tz * tileChunks;
+                fetch(`/api/chunks?seed=${encodeURIComponent(seed)}&ox=${ox}&oz=${oz}&size=${TILE_SAMPLES}&era=${era}`)
+                    .then(r => {
+                        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                        return r.json();
+                    })
+                    .then(json => {
+                        entry.raw = json;
+                        entry.step = 1;
+                        if (!metaSnapshot) {
+                            metaSnapshot = json;
+                            renderLegend();
+                            hoverInfo.textContent = '滚轮缩放 · 拖拽平移 · 悬停查看区块坐标';
+                        }
+                        ensureTileCanvas(entry);
+                        scheduleDraw();
+                    })
+                    .catch(err => {
+                        tileCache.delete(key);
+                        hoverInfo.textContent = `瓦片加载失败: ${err.message}`;
+                    });
+            }
+        }
+
+        pruneFarTiles(visibleCount);
+    }
+
+    function ensureTileCanvas(entry) {
+        const sig = styleSignature();
+        if (!entry.raw || entry.builtSig === sig) return entry.canvas;
+
+        const snapshot = entry.raw;
+        const size = snapshot.size;
+        const c = document.createElement('canvas');
+        c.width = size;
+        c.height = size;
+        const ctx = c.getContext('2d');
+        const img = ctx.createImageData(size, size);
+        const buf = img.data;
+
+        const showBorders = document.getElementById('showBorders').checked;
+        const showSites = document.getElementById('showSites').checked;
+        const biomeRgb = snapshot.biomesMeta.map(b => hexToRgb(b.color));
+        const cultureRgb = snapshot.cultures.map(x => hexToRgb(x.color));
+        const polityRgb = snapshot.polities.map(x => hexToRgb(x.color));
+        const activeIds = layer === 'polity' ? snapshot.p : (layer === 'culture' ? snapshot.c : snapshot.b);
+
+        for (let dz = 0; dz < size; dz++) {
+            for (let dx = 0; dx < size; dx++) {
+                const i = dz * size + dx;
+                const bRgb = biomeRgb[snapshot.b[i]];
+                let r = bRgb[0], g = bRgb[1], b = bRgb[2];
+
+                if (layer === 'culture') {
+                    const cRgb = cultureRgb[snapshot.c[i]];
+                    r = (r * 0.35 + cRgb[0] * 0.65) | 0;
+                    g = (g * 0.35 + cRgb[1] * 0.65) | 0;
+                    b = (b * 0.35 + cRgb[2] * 0.65) | 0;
+                } else if (layer === 'polity') {
+                    const pid = snapshot.p[i];
+                    if (pid >= 0) {
+                        const pRgb = polityRgb[pid];
+                        r = (r * 0.3 + pRgb[0] * 0.7) | 0;
+                        g = (g * 0.3 + pRgb[1] * 0.7) | 0;
+                        b = (b * 0.3 + pRgb[2] * 0.7) | 0;
+                    } else {
+                        r = (r * 0.55) | 0;
+                        g = (g * 0.55) | 0;
+                        b = (b * 0.55) | 0;
+                    }
+                }
+
+                if (showBorders && dx > 0 && dz > 0) {
+                    const id = activeIds[i];
+                    if (id !== activeIds[i - 1] || id !== activeIds[i - size]) {
+                        r = (r * 0.45) | 0;
+                        g = (g * 0.45) | 0;
+                        b = (b * 0.45) | 0;
+                    }
+                }
+
+                if (showSites && snapshot.s[i] > 0) {
+                    const sRgb = SITE_INFO[snapshot.s[i]].rgb;
+                    r = sRgb[0]; g = sRgb[1]; b = sRgb[2];
+                }
+
+                const o = i * 4;
+                buf[o] = r; buf[o + 1] = g; buf[o + 2] = b; buf[o + 3] = 255;
+            }
+        }
+
+        ctx.putImageData(img, 0, 0);
+        entry.canvas = c;
+        entry.builtSig = sig;
+        return c;
+    }
+
+    function drawTileEntry(entry) {
+        const tileImg = ensureTileCanvas(entry);
+        const tileChunks = entry.raw.size;
+        const x0 = Math.round(vpW / 2 + (entry.raw.ox - camX) * zoom);
+        const z0 = Math.round(vpH / 2 + (entry.raw.oz - camZ) * zoom);
+        const x1 = Math.round(vpW / 2 + (entry.raw.ox + tileChunks - camX) * zoom);
+        const z1 = Math.round(vpH / 2 + (entry.raw.oz + tileChunks - camZ) * zoom);
+        if (x1 < 0 || z1 < 0 || x0 > vpW || z0 > vpH) return;
+        mapCtx.drawImage(tileImg, x0, z0, x1 - x0, z1 - z0);
+    }
+
+    function renderFrame() {
+        document.getElementById('zoomLabel').textContent = `${zoom.toFixed(2)}px/Chunk`;
+        mapCtx.fillStyle = '#0c0f14';
+        mapCtx.fillRect(0, 0, vpW, vpH);
+        mapCtx.imageSmoothingEnabled = false;
+
+        const seed = document.getElementById('seed').value;
+        const era = document.getElementById('era').value;
+        const step = currentStep();
+        const seedPrefix = `${seed}|`;
+        const exactPrefix = `${seed}|${era}|${step}|`;
+
+        for (const [key, entry] of tileCache.entries()) {
+            if (!entry.raw || !key.startsWith(seedPrefix) || key.startsWith(exactPrefix)) continue;
+            drawTileEntry(entry);
+        }
+
+        for (const [key, entry] of tileCache.entries()) {
+            if (!entry.raw || !key.startsWith(exactPrefix)) continue;
+            drawTileEntry(entry);
+        }
+
+        gridCtx.clearRect(0, 0, vpW, vpH);
+        if (document.getElementById('showGrid').checked) {
+            drawGridOverlay();
+        }
+    }
+
+    function drawGridOverlay() {
+        const minX = Math.floor(camX - vpW / (2 * zoom));
+        const maxX = Math.ceil(camX + vpW / (2 * zoom));
+        const minZ = Math.floor(camZ - vpH / (2 * zoom));
+        const maxZ = Math.ceil(camZ + vpH / (2 * zoom));
+
+        if (zoom >= 10) {
+            gridCtx.beginPath();
+            gridCtx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+            gridCtx.lineWidth = 1;
+            for (let cx = minX; cx <= maxX; cx++) {
+                const sx = Math.round(vpW / 2 + (cx - camX) * zoom) + 0.5;
+                gridCtx.moveTo(sx, 0);
+                gridCtx.lineTo(sx, vpH);
+            }
+            for (let cz = minZ; cz <= maxZ; cz++) {
+                const sz = Math.round(vpH / 2 + (cz - camZ) * zoom) + 0.5;
+                gridCtx.moveTo(0, sz);
+                gridCtx.lineTo(vpW, sz);
+            }
+            gridCtx.stroke();
+        }
+
+        const major = 16;
+        const startX = Math.floor(minX / major) * major;
+        const startZ = Math.floor(minZ / major) * major;
+        gridCtx.beginPath();
+        gridCtx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+        gridCtx.lineWidth = 1;
+        for (let cx = startX; cx <= maxX; cx += major) {
+            const sx = Math.round(vpW / 2 + (cx - camX) * zoom) + 0.5;
+            gridCtx.moveTo(sx, 0);
+            gridCtx.lineTo(sx, vpH);
+        }
+        for (let cz = startZ; cz <= maxZ; cz += major) {
+            const sz = Math.round(vpH / 2 + (cz - camZ) * zoom) + 0.5;
+            gridCtx.moveTo(0, sz);
+            gridCtx.lineTo(vpW, sz);
+        }
+        gridCtx.stroke();
+    }
+
+    function renderLegend() {
+        if (!metaSnapshot) return;
+        const box = document.getElementById('legend');
+        box.innerHTML = '';
+        const items = layer === 'biome'
+            ? metaSnapshot.biomesMeta.map(b => ({ color: b.color, label: b.name }))
+            : layer === 'culture'
+                ? metaSnapshot.cultures.map(c => ({ color: c.color, label: `${c.name} (${c.style})` }))
+                : metaSnapshot.polities.map(p => ({ color: p.color, label: `${p.name} [E${p.founded}-${p.collapsed === -1 ? '∞' : 'E' + p.collapsed}]` }));
+        for (const item of items) {
+            const el = document.createElement('span');
+            el.className = 'chip';
+            el.innerHTML = `<span class="dot" style="background:${item.color}"></span>${item.label}`;
+            box.appendChild(el);
+        }
+        for (const info of Object.values(SITE_INFO)) {
+            const hex = '#' + info.rgb.map(v => v.toString(16).padStart(2, '0')).join('');
+            const el = document.createElement('span');
+            el.className = 'chip';
+            el.innerHTML = `<span class="dot" style="background:${hex}"></span>${info.name}`;
+            box.appendChild(el);
+        }
+    }
+
+    function screenToChunk(clientX, clientY) {
+        const rect = viewport.getBoundingClientRect();
+        return {
+            x: camX + (clientX - rect.left - vpW / 2) / zoom,
+            z: camZ + (clientY - rect.top - vpH / 2) / zoom
+        };
+    }
+
+    viewport.addEventListener('wheel', e => {
+        e.preventDefault();
+        const anchor = screenToChunk(e.clientX, e.clientY);
+        const factor = e.deltaY < 0 ? 1.2 : 1 / 1.2;
+        zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom * factor));
+        const after = screenToChunk(e.clientX, e.clientY);
+        camX += anchor.x - after.x;
+        camZ += anchor.z - after.z;
+        scheduleDraw();
+        requestVisibleTiles();
+    }, { passive: false });
+
+    viewport.addEventListener('pointerdown', e => {
+        if (e.target.closest('.overlay') || e.button !== 0) return;
+        drag = { id: e.pointerId, x: e.clientX, y: e.clientY, startCamX: camX, startCamZ: camZ, moved: false };
+        viewport.setPointerCapture(e.pointerId);
+    });
+
+    viewport.addEventListener('pointermove', e => {
+        if (drag && drag.id === e.pointerId) {
+            const dxPx = e.clientX - drag.x;
+            const dyPx = e.clientY - drag.y;
+            if (!drag.moved && Math.hypot(dxPx, dyPx) < 3) return;
+            drag.moved = true;
+            viewport.classList.add('dragging');
+            camX = drag.startCamX - dxPx / zoom;
+            camZ = drag.startCamZ - dyPx / zoom;
+            scheduleDraw();
+            requestVisibleTiles();
+            return;
+        }
+        const pos = screenToChunk(e.clientX, e.clientY);
+        const cx = Math.floor(pos.x);
+        const cz = Math.floor(pos.z);
+        const seed = document.getElementById('seed').value;
+        const era = document.getElementById('era').value;
+        const step = currentStep();
+        const tx = Math.floor(cx / TILE_SAMPLES);
+        const tz = Math.floor(cz / TILE_SAMPLES);
+        const entry = tileCache.get(`${seed}|${era}|${step}|${tx}|${tz}`);
+        if (!entry || !entry.raw) {
+            hoverInfo.textContent = `Chunk (${cx}, ${cz}) | Block (${cx * 16}, ${cz * 16})`;
+            return;
+        }
+        const dx = cx - entry.raw.ox;
+        const dz = cz - entry.raw.oz;
+        const i = dz * entry.raw.size + dx;
+        const biome = entry.raw.biomesMeta[entry.raw.b[i]].name;
+        const cul = entry.raw.cultures[entry.raw.c[i]];
+        const pol = entry.raw.p[i] >= 0 ? entry.raw.polities[entry.raw.p[i]].name : '无主';
+        const site = entry.raw.s[i] > 0 ? SITE_INFO[entry.raw.s[i]].name : '无';
+        hoverInfo.textContent =
+            `Chunk (${cx}, ${cz}) | Block (${cx * 16}, ${cz * 16}) | 群系: ${biome} | 文化: ${cul.name} ${cul.ipa} | Polity: ${pol} | 遗迹: ${site}`;
+    });
+
+    function endDrag(e) {
+        if (!drag || drag.id !== e.pointerId) return;
+        const wasMoved = drag.moved;
+        drag = null;
+        viewport.classList.remove('dragging');
+        if (wasMoved) {
+            requestVisibleTiles();
+        }
+    }
+    viewport.addEventListener('pointerup', endDrag);
+    viewport.addEventListener('pointercancel', endDrag);
+
+    function resetWorldData() {
+        metaSnapshot = null;
+        tileCache.clear();
+        requestVisibleTiles();
+        scheduleDraw();
+    }
+
+    document.querySelectorAll('.layer').forEach(btn => {
+        btn.onclick = () => {
+            document.querySelectorAll('.layer').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            layer = btn.dataset.layer;
+            renderLegend();
+            scheduleDraw();
+        };
+    });
+
+    document.getElementById('resetView').onclick = () => {
+        camX = 0;
+        camZ = 0;
+        zoom = 6;
+        requestVisibleTiles();
+        scheduleDraw();
+    };
+
+    document.getElementById('era').oninput = () => {
+        requestVisibleTiles();
+        scheduleDraw();
+    };
+    document.getElementById('seed').onchange = resetWorldData;
+    document.getElementById('showBorders').onchange = scheduleDraw;
+    document.getElementById('showSites').onchange = scheduleDraw;
+    document.getElementById('showGrid').onchange = scheduleDraw;
+    document.getElementById('rand').onclick = () => {
+        document.getElementById('seed').value = Math.floor(Math.random() * 900000000) + 100000;
+        resetWorldData();
+    };
+
+    window.addEventListener('resize', syncViewportSize);
+    syncViewportSize();
+</script>
+</body>
+</html>
