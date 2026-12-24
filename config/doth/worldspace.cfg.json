@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 1,
+  "worldExtent": 1000.0,
+  "settlements": {
+    "minInitialSettlements": 3,
+    "maxInitialSettlements": 6,
+    "minSpacing": 220.0,
+    "minSuitability": 0.45,
+    "defaultSuitability": 0.5,
+    "biomeSuitability": {
+      "Plains": 0.85,
+      "Forest": 0.75,
+      "Taiga": 0.55,
+      "Mountains": 0.45,
+      "Swamp": 0.4,
+      "Desert": 0.35,
+      "Tundra": 0.3,
+      "Ocean": 0.05
+    },
+    "resourceSuitabilityBonus": {
+      "Water": 0.2,
+      "Iron": 0.08,
+      "Copper": 0.05,
+      "Gold": 0.05,
+      "Salt": 0.05,
+      "Timber": 0.08,
+      "Mana-Crystals": 0.06
+    },
+    "featureSuitabilityBonus": {
+      "River Valley": 0.2,
+      "Coastline": 0.15,
+      "Hot Springs": 0.1,
+      "Mountain Pass": 0.08,
+      "Dense Canopy": -0.05
+    }
+  },
+  "connectivity": {
+    "maxNeighborsPerRegion": 4,
+    "maxEdgeDistance": 480.0,
+    "defaultTravelCost": 1.0,
+    "featureTravelMultiplier": {
+      "River Valley": 0.7,
+      "Coastline": 0.8,
+      "Mountain Pass": 1.25,
+      "Dense Canopy": 1.35,
+      "Cavern System": 1.4
+    }
+  },
+  "interaction": {
+    "exchangeChance": 0.35,
+    "conflictChance": 0.25,
+    "cultureDivergenceCost": 320.0,
+    "migrationOnCollapseChance": 0.45
+  },
+  "ruins": {
+    "settlementCollapseRuinChance": 0.75,
+    "wildernessBattlefieldChance": 0.4,
+    "wildernessMigrationCampChance": 0.2,
+    "wildernessNaturalSiteChance": 0.3,
+    "minWildernessRuinSpacing": 110.0
+  },
+  "borders": {
+    "sampleGridResolution": 160,
+    "coreInfluenceStrength": 1.0,
+    "distanceDecayPower": 2.0,
+    "minClaimThreshold": 0.22,
+    "emitCultureFrontiers": true,
+    "emitWildernessEdges": true
+  }
+}

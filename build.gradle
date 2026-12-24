@@ -91,6 +91,14 @@ tasks.register('runVisualizer', JavaExec) {
     group = 'application'
     description = 'Run the DOTH History Visualizer web server'
     classpath = sourceSets.main.runtimeClasspath
-    mainClass = 'loi.doth.history.sim.HistoryVisualizerServer'
-    args '8765'
+    mainClass = 'loi.doth.world.sim.HistoryVisualizerServer'
+    workingDir = project.layout.projectDirectory.asFile
+
+    def visHost = (project.findProperty('visualizerHost') ?: '127.0.0.1').toString()
+    def visPort = (project.findProperty('visualizerPort') ?: '8765').toString()
+    def visConfigDir = project.findProperty('visualizerConfigDir')
+            ? project.file(project.property('visualizerConfigDir')).absolutePath
+            : project.layout.projectDirectory.dir('config/doth').asFile.absolutePath
+
+    args visPort, visHost, visConfigDir
 }

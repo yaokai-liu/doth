@@ -2,8 +2,8 @@ package loi.doth;
 
 import net.fabricmc.api.ModInitializer;
 
-import loi.doth.history.engine.generation.config.*;
-import loi.doth.history.engine.generation.config.HistoryConfigManager.ValidationResult;
+import loi.doth.world.engine.generation.config.*;
+import loi.doth.world.engine.generation.config.HistoryConfigManager.ValidationResult;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerLoginConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
@@ -36,12 +36,14 @@ public class Doth implements ModInitializer {
 
         HistoryConfigManager.configure(loader.getConfigDir(), sources);
 
-        // 触发静态注册，确保 validateAllFailures() 覆盖全部 4 份配置
-        var unused = List.of(
+        HistoryConfigManager.registerAll(
                 GeographyGenConfig.SPEC,
                 CultureGenConfig.SPEC,
                 PolityGenConfig.SPEC,
-                DungeonGenConfig.SPEC
+                FigureGenConfig.SPEC,
+                DungeonGenConfig.SPEC,
+                EconomyGenConfig.SPEC,
+                WorldSpaceConfig.SPEC
         );
 
         ServerLoginConnectionEvents.QUERY_START.register((handler, server, sender, synchronizer) -> {
