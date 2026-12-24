@@ -2,89 +2,12 @@ package loi.doth.world.engine.generation;
 
 import loi.doth.world.engine.generation.ChunkFieldSampler.BiomeBand;
 import loi.doth.world.engine.generation.ChunkFieldSampler.BiomeSampler;
-import loi.doth.world.engine.generation.PhonologyGenerator.BiomeStyle;
-import loi.doth.world.engine.generation.config.WorldSpaceConfig;
+import loi.doth.world.data.Settlement.*;
 
 import java.util.ArrayList;
-import java.util.Objects;
 import java.util.List;
 
 public final class SettlementEvaluator {
-
-    /** 无限网格播种出的确定性聚落点 */
-    public record SettlementPoint(
-            String settlementId,
-            String polityId,
-            String cultureId,
-            int cellX,
-            int cellZ,
-            double chunkX,
-            double chunkZ,
-            BiomeBand biome,
-            BiomeStyle style,
-            long seed
-    ) {
-    }
-
-    /** 聚落分布、迁徙排斥与疆域辐射参数 */
-    public record SettlementFieldParams(
-            int cellSizeChunks,
-            double minSpacingChunks,
-            double minSuitability,
-            double spawnChance,
-            double influenceScaleChunks,
-            double minClaimThreshold,
-            double initialInfluenceFactor,
-            double resourceWeight,
-            double minOutpostDistance,
-            double maxOutpostDistance,
-            double ownTerritoryPenalty,
-            double foreignTerritoryPenalty,
-            double territoryCheckRadius
-    ) {
-        public static SettlementFieldParams defaults() {
-            return new SettlementFieldParams(
-                    64,
-                    140.0,
-                    0.42,
-                    0.62,
-                    26.0,
-                    0.38,
-                    0.42,
-                    0.65,
-                    28.0,
-                    72.0,
-                    0.32,
-                    0.82,
-                    64.0
-            );
-        }
-
-        public static SettlementFieldParams fromConfig(WorldSpaceConfig cfg) {
-            Objects.requireNonNull(cfg, "cfg must not be null");
-            WorldSpaceConfig.SettlementSettings st = Objects.requireNonNull(
-                    cfg.settlements, "cfg.settlements must not be null"
-            );
-            WorldSpaceConfig.MigrationSettings mg = Objects.requireNonNull(
-                    cfg.migration, "cfg.migration must not be null"
-            );
-            return new SettlementFieldParams(
-                    st.cellSizeChunks,
-                    st.minSpacingChunks,
-                    st.minSuitability,
-                    st.spawnChance,
-                    st.influenceScaleChunks,
-                    st.minClaimThreshold,
-                    st.initialInfluenceFactor,
-                    st.resourceWeight,
-                    mg.minOutpostDistance,
-                    mg.maxOutpostDistance,
-                    mg.ownTerritoryPenalty,
-                    mg.foreignTerritoryPenalty,
-                    mg.territoryCheckRadius
-            );
-        }
-    }
 
     private record RawCandidate(
             double chunkX,

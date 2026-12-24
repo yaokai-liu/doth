@@ -34,6 +34,8 @@
     <button class="layer" data-layer="biome">群系底图</button>
     <label class="muted">纪元 E<span id="eraVal">0</span> <input id="era" type="range" min="0" max="99" value="0" style="width:120px" /></label>
     <label class="muted"><input id="showBorders" type="checkbox" checked /> 边界线</label>
+    <label class="muted"><input id="showContours" type="checkbox" checked /> 高度地形</label>
+    <label class="muted"><input id="showRoads" type="checkbox" checked /> 道路</label>
     <label class="muted"><input id="showSites" type="checkbox" checked /> 聚落与遗迹</label>
     <label class="muted"><input id="showGrid" type="checkbox" checked /> 区块网格</label>
     <button id="resetView">回到原点</button>
@@ -85,6 +87,129 @@
         FIGURE_RISE: '人物崛起',
         FIGURE_FALL: '人物颓败',
     };
+
+    const HYPSO_STOPS = [
+        { h: -650, rgb: [12, 34, 64] },    // 深海盆地
+        { h: -180, rgb: [24, 68, 112] },   // 远洋
+        { h: -21,  rgb: [52, 124, 158] },  // 浅海大陆架
+        { h: -20,  rgb: [212, 198, 148] }, // 海岸线/沙滩
+        { h: 40,   rgb: [106, 156, 88] },  // 低地平原
+        { h: 160,  rgb: [74, 128, 72] },   // 丘陵林地
+        { h: 280,  rgb: [164, 152, 108] }, // 高原台地
+        { h: 440,  rgb: [132, 120, 112] }, // 裸岩山地
+        { h: 680,  rgb: [232, 238, 244] }, // 高山雪线
+    ];
+
+    function sampleHypsoColor(h) {
+        if (h <= HYPSO_STOPS[0].h) return HYPSO_STOPS[0].rgb;
+        const last = HYPSO_STOPS[HYPSO_STOPS.length - 1];
+        if (h >= last.h) return last.rgb;
+        for (let i = 0; i < HYPSO_STOPS.length - 1; i++) {
+            const a = HYPSO_STOPS[i];
+            const b = HYPSO_STOPS[i + 1];
+            if (h >= a.h && h <= b.h) {
+                const t = (h - a.h) / Math.max(1e-6, b.h - a.h);
+                return [
+                    a.rgb[0] + (b.rgb[0] - a.rgb[0]) * t,
+                    a.rgb[1] + (b.rgb[1] - a.rgb[1]) * t,
+                    a.rgb[2] + (b.rgb[2] - a.rgb[2]) * t,
+                ];
+            }
+        }
+        return last.rgb;
+    }
+    function drawHeightmapOverlay(ctx, data, x0, z0, tileW, tileH) {
+        const hGrid = data?.h;
+        const size = data?.size ?? 0;
+        if (!Array.isArray(hGrid) || size < 2 || hGrid.length < size * size) {
+            return;
+        }
+
+        const off = document.createElement('canvas');
+        off.width = size;
+        off.height = size;
+        const octx = off.getContext('2d');
+        const img = octx.createImageData(size, size);
+        const out = img.data;
+
+        for (let y = 0; y < size; y++) {
+            const row = y * size;
+            const upRow = Math.max(0, y - 1) * size;
+            const dnRow = Math.min(size - 1, y + 1) * size;
+            for (let x = 0; x < size; x++) {
+                const idx = row + x;
+                const [r, g, b] = sampleHypsoColor(hGrid[idx]);
+                const dx = hGrid[row + Math.min(size - 1, x + 1)] - hGrid[row + Math.max(0, x - 1)];
+                const dy = hGrid[dnRow + x] - hGrid[upRow + x];
+                const shade = Math.max(0.72, Math.min(1.24, 1.0 - (dx + dy) * 0.0018));
+
+                const p = idx * 4;
+                out[p] = Math.min(255, Math.round(r * shade));
+                out[p + 1] = Math.min(255, Math.round(g * shade));
+                out[p + 2] = Math.min(255, Math.round(b * shade));
+                out[p + 3] = 165; // 约 0.65 透明度，同时透出高度色带与疆域
+            }
+        }
+        octx.putImageData(img, 0, 0);
+
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(off, x0, z0, tileW, tileH);
+        ctx.restore();
+    }
+
+    function drawRoadsOverlay(ctx, data, step, x0, z0, tileW, tileH) {
+        const roads = data?.roads;
+        const size = data?.size ?? 0;
+        if (!Array.isArray(roads) || roads.length === 0 || size <= 0) {
+            return;
+        }
+
+        const spanChunks = size * Math.max(1, step);
+        const scaleX = tileW / spanChunks;
+        const scaleZ = tileH / spanChunks;
+        const ox = data.ox ?? 0;
+        const oz = data.oz ?? 0;
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.globalAlpha = 0.28 + vol * 0.72;
+        ctx.rect(x0, z0, tileW, tileH);
+        ctx.clip();
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+
+        for (const road of roads) {
+            const pts = road?.points;
+            if (!Array.isArray(pts) || pts.length < 2) continue;
+
+            ctx.beginPath();
+            for (let i = 0; i < pts.length; i++) {
+                const px = x0 + (pts[i][0] - ox) * scaleX;
+                const py = z0 + (pts[i][1] - oz) * scaleZ;
+                if (i === 0) ctx.moveTo(px, py);
+                else ctx.lineTo(px, py);
+            }
+
+            ctx.setLineDash([]);
+            ctx.strokeStyle = 'rgba(18, 16, 14, 0.55)';
+            ctx.lineWidth = road.crossPolity ? 3.2 : 2.6;
+            ctx.stroke();
+
+            if (road.crossPolity) {
+                ctx.setLineDash([5, 4]);
+                ctx.strokeStyle = '#ffd166';
+                ctx.lineWidth = 1.7;
+            } else {
+                ctx.setLineDash([]);
+                ctx.strokeStyle = '#e6ccb2';
+                ctx.lineWidth = 1.3;
+            }
+            ctx.stroke();
+        }
+
+        ctx.restore();
+    }
 
     function renderEraFigures(figures) {
         if (!Array.isArray(figures) || figures.length === 0) {
@@ -290,25 +415,51 @@
         const seed = document.getElementById('seed').value;
         const era = document.getElementById('era').value;
         const prefix = `${seed}|${era}|`;
+        const showContours = document.getElementById('showContours').checked;
+        const showRoads = document.getElementById('showRoads').checked;
+        const currentStep = typeof entryStepFromZoom === 'function' ? entryStepFromZoom() : 1;
 
         gridCtx.clearRect(0, 0, vpW, vpH);
+
+        const entries = [];
         for (const [key, entry] of tileCache.entries()) {
             if (!entry.raw || !key.startsWith(prefix)) continue;
+            if ((entry.step ?? 1) !== currentStep) continue;
+            entries.push(entry);
+        }
+        entries.sort((a, b) => (a.raw.oz - b.raw.oz) || (a.raw.ox - b.raw.ox));
+
+        for (const entry of entries) {
             const tileImg = ensureTileCanvas(entry);
+            const spanChunks = entry.spanChunks ?? (entry.raw.size * (entry.step ?? 1));
             const x0 = Math.round(vpW / 2 + (entry.raw.ox - camX) * zoom);
             const z0 = Math.round(vpH / 2 + (entry.raw.oz - camZ) * zoom);
-            const x1 = Math.round(vpW / 2 + (entry.raw.ox + entry.raw.size - camX) * zoom);
-            const z1 = Math.round(vpH / 2 + (entry.raw.oz + entry.raw.size - camZ) * zoom);
+            const x1 = Math.round(vpW / 2 + (entry.raw.ox + spanChunks - camX) * zoom);
+            const z1 = Math.round(vpH / 2 + (entry.raw.oz + spanChunks - camZ) * zoom);
             if (x1 < 0 || z1 < 0 || x0 > vpW || z0 > vpH) continue;
-            mapCtx.drawImage(tileImg, x0, z0, x1 - x0, z1 - z0);
+
+            const tileW = x1 - x0;
+            const tileH = z1 - z0;
+
+            if (showContours) {
+                drawHeightmapOverlay(mapCtx, entry.raw, x0, z0, tileW, tileH);
+            }
+
+            mapCtx.save();
+            mapCtx.globalAlpha = showContours ? 0.58 : 1.0;
+            mapCtx.drawImage(tileImg, x0, z0, tileW, tileH);
+            mapCtx.restore();
+
+            if (showRoads) {
+                drawRoadsOverlay(gridCtx, entry.raw, spanChunks / entry.raw.size, x0, z0, tileW, tileH);
+            }
         }
 
         if (document.getElementById('showGrid').checked) {
             drawGridOverlay();
         }
         if (document.getElementById('showSites').checked) {
-            for (const [key, entry] of tileCache.entries()) {
-                if (!entry.raw || !key.startsWith(prefix)) continue;
+            for (const entry of entries) {
                 for (const s of entry.raw.settlements || []) {
                     const sx = vpW / 2 + (s.cx - camX) * zoom;
                     const sz = vpH / 2 + (s.cz - camZ) * zoom;
@@ -467,6 +618,8 @@
         document.getElementById('seed').value = Math.floor(Math.random() * 900000000) + 100000;
         resetWorldData();
     };
+    document.getElementById('showContours').onchange = scheduleDraw;
+    document.getElementById('showRoads').onchange = scheduleDraw;
 
     window.addEventListener('resize', syncViewportSize);
     syncViewportSize();

@@ -1,19 +1,15 @@
 package loi.doth.world.engine.generation;
 
 import loi.doth.world.engine.generation.config.PolityGenConfig;
-import loi.doth.world.model.data.Culture;
-import loi.doth.world.model.data.Geography;
-import loi.doth.world.model.data.HistoryEvent;
-import loi.doth.world.model.data.Polity;
+import loi.doth.world.data.Culture;
+import loi.doth.world.data.Geography;
+import loi.doth.world.data.HistoryEvent;
+import loi.doth.world.data.Polity;
 
 import java.util.List;
 import java.util.Random;
 
 public class PolityGenerator {
-    public static Polity generatePolity(long politySeed, List<Geography> regions, Culture culture) {
-        PolityGenConfig config = PolityGenConfig.loadStrict();
-        return generatePolity(politySeed, regions, culture, config);
-    }
 
     public static Polity generatePolity(
             long politySeed,

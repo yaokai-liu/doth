@@ -1,4 +1,4 @@
-package loi.doth.world.model.data;
+package loi.doth.world.data;
 
 public record Figure(
     String nameKey,

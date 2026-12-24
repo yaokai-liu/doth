@@ -1,19 +1,15 @@
 package loi.doth.world.engine.generation;
 
 import loi.doth.world.engine.generation.config.DungeonGenConfig;
-import loi.doth.world.model.data.Dungeon;
-import loi.doth.world.model.data.DungeonState;
-import loi.doth.world.model.data.Polity;
+import loi.doth.world.data.Dungeon;
+import loi.doth.world.data.DungeonState;
+import loi.doth.world.data.Polity;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 
 public class DungeonGenerator {
-    public static List<Dungeon> generateDungeons(long seed, Polity polity) {
-        DungeonGenConfig config = DungeonGenConfig.loadStrict();
-        return generateDungeons(seed, polity, config);
-    }
 
     public static List<Dungeon> generateDungeons(
             long seed,

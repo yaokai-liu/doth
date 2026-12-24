@@ -1,21 +1,17 @@
 package loi.doth.world.engine.generation;
 
-import loi.doth.world.engine.generation.PhonologyGenerator.Phonology;
+import loi.doth.world.data.Phonology.CulturePhonology;
 import loi.doth.world.engine.generation.config.FigureGenConfig;
-import loi.doth.world.model.data.Culture;
-import loi.doth.world.model.data.Figure;
-import loi.doth.world.model.data.HistoryEvent;
-import loi.doth.world.model.data.Polity;
+import loi.doth.world.data.Culture;
+import loi.doth.world.data.Figure;
+import loi.doth.world.data.HistoryEvent;
+import loi.doth.world.data.Polity;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 
 public class FigureGenerator {
-    public static List<Figure> generateFigures(Polity polity, Culture culture) {
-        FigureGenConfig config = FigureGenConfig.loadStrict();
-        return generateFigures(polity, culture, config);
-    }
 
     public static List<Figure> generateFigures(
             Polity polity,
@@ -25,7 +21,7 @@ public class FigureGenerator {
         Random rand = new Random(polity.getSeed());
         List<Figure> figures = new ArrayList<>();
 
-        Phonology phonology = culture.phonology();
+        CulturePhonology phonology = culture.phonology();
 
         int countSpan = config.maxFigures - config.minFigures + 1;
         int count = config.minFigures + rand.nextInt(countSpan);

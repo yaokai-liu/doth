@@ -1,6 +1,6 @@
 package loi.doth.client;
 
-import loi.doth.world.model.data.WorldSpaceSnapshot;
+import loi.doth.world.data.WorldSpaceSnapshot;
 
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;

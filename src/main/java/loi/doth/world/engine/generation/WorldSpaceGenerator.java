@@ -1,35 +1,71 @@
 package loi.doth.world.engine.generation;
 
-import loi.doth.world.engine.generation.SettlementEvaluator.SettlementFieldParams;
-import loi.doth.world.engine.generation.SettlementEvaluator.SettlementPoint;
+import loi.doth.world.data.Settlement.SettlementFieldParams;
+import loi.doth.world.data.Settlement.SettlementPoint;
 import loi.doth.world.engine.generation.config.CultureGenConfig;
 import loi.doth.world.engine.generation.config.DungeonGenConfig;
 import loi.doth.world.engine.generation.config.PolityGenConfig;
 import loi.doth.world.engine.generation.config.WorldSpaceConfig;
-import loi.doth.world.model.data.Culture;
-import loi.doth.world.model.data.Dungeon;
-import loi.doth.world.model.data.Geography;
-import loi.doth.world.model.data.Polity;
-import loi.doth.world.model.data.WorldSpaceSnapshot;
-import loi.doth.world.model.data.WorldSpaceSnapshot.Settlement;
-import loi.doth.world.model.data.WorldSpaceSnapshot.TerritoryField;
+import loi.doth.world.engine.generation.ChunkFieldSampler.BiomeBand;
+import loi.doth.world.data.Culture;
+import loi.doth.world.data.Geography;
+import loi.doth.world.data.Polity;
+import loi.doth.world.data.WorldSpaceSnapshot;
+import loi.doth.world.data.WorldSpaceSnapshot.Settlement;
+import loi.doth.world.data.WorldSpaceSnapshot.TerritoryField;
+import loi.doth.world.data.WorldSpaceSnapshot.GeneratedWorldSpace;
 
 import java.util.ArrayList;
 import java.util.List;
 
 public class WorldSpaceGenerator {
+    private static final double MARITIME_SPAWN_KEEP_CHANCE = 0.16;
+    private static final double MIN_MARITIME_SPACING_MULTIPLIER = 2.2;
 
+    /** 真机与无头模拟共用的区块群系与高程查询接口 */
     @FunctionalInterface
     public interface BiomeSampler {
-        String sampleBiome(double worldX, double worldY);
+        BiomeBand sampleChunk(int chunkX, int chunkZ);
+
+        default BiomeBand sampleChunkAtEra(int chunkX, int chunkZ, int era) {
+            return sampleChunk(chunkX, chunkZ);
+        }
+
+        default int sampleElevationMilliAtEra(int chunkX, int chunkZ, int era) {
+            return 0;
+        }
     }
 
-    public record GeneratedWorldSpace(
-            List<Culture> cultures,
-            List<Polity> polities,
-            List<Dungeon> dungeons,
-            WorldSpaceSnapshot snapshot
-    ) {
+    /** 委托 TerrainSimulator：先跑前史地质模拟，此后每 era 慢速推进地质轮次 */
+    public static BiomeSampler mockSampler(long geoSeed) {
+        return mockSampler(
+                geoSeed,
+                TerrainSimulator.DEFAULT_PREHISTORY_TICKS,
+                TerrainSimulator.DEFAULT_GEO_TICKS_PER_ERA
+        );
+    }
+
+    public static BiomeSampler mockSampler(long geoSeed, int preHistoryTicks, int ticksPerEra) {
+        int safePre = Math.max(100, preHistoryTicks);
+        int safeStep = Math.max(1, ticksPerEra);
+        return new BiomeSampler() {
+            @Override
+            public BiomeBand sampleChunk(int chunkX, int chunkZ) {
+                return TerrainSimulator.sampleBiomeAtTick(geoSeed, chunkX, chunkZ, safePre);
+            }
+
+            @Override
+            public BiomeBand sampleChunkAtEra(int chunkX, int chunkZ, int era) {
+                int geoTick = safePre + Math.max(0, era) * safeStep;
+                return TerrainSimulator.sampleBiomeAtTick(geoSeed, chunkX, chunkZ, geoTick);
+            }
+
+            @Override
+            public int sampleElevationMilliAtEra(int chunkX, int chunkZ, int era) {
+                int geoTick = safePre + Math.max(0, era) * safeStep;
+                return TerrainSimulator.sampleElevationMilliAtTick(geoSeed, chunkX, chunkZ, geoTick);
+            }
+        };
     }
 
     public static GeneratedWorldSpace generate(long worldSeed, List<Geography> regions) {
@@ -151,5 +187,38 @@ public class WorldSpaceGenerator {
                 List.of()
         );
         return new GeneratedWorldSpace(cultures, polities, List.of(), snapshot);
+    }
+
+    private static boolean allowMaritimeSite(
+            BiomeSampler sampler,
+            long seed,
+            int chunkX,
+            int chunkZ,
+            int era,
+            List<SettlementPoint> existing,
+            double baseMinSpacing
+    ) {
+        BiomeBand biome = sampler.sampleChunkAtEra(chunkX, chunkZ, era);
+        int elevMilli = sampler.sampleElevationMilliAtEra(chunkX, chunkZ, era);
+        boolean isWaterSite = (biome == BiomeBand.OCEAN) || (biome == BiomeBand.COAST && elevMilli < -15);
+        if (!isWaterSite) {
+            return true;
+        }
+        // 深海直接禁止建城，只允许浅海边缘的渔猎/海贸聚落
+        if (biome == BiomeBand.OCEAN || elevMilli < -95) {
+            return false;
+        }
+        if (ChunkFieldSampler.unit01(SeedUtils.mix64(seed ^ 0x5A17L)) >= MARITIME_SPAWN_KEEP_CHANCE) {
+            return false;
+        }
+        double maritimeMinDist = baseMinSpacing * MIN_MARITIME_SPACING_MULTIPLIER;
+        for (SettlementPoint other : existing) {
+            if (other.biome() == BiomeBand.COAST || other.biome() == BiomeBand.OCEAN) {
+                if (Math.hypot(other.chunkX() - chunkX, other.chunkZ() - chunkZ) < maritimeMinDist) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 }

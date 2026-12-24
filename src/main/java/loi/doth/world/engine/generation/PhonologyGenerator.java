@@ -1,5 +1,8 @@
 package loi.doth.world.engine.generation;
 
+import loi.doth.world.data.Phonology.*;
+import loi.doth.world.data.Phonology.BiomeStyle.*;
+
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
@@ -10,64 +13,6 @@ import java.util.Set;
 import java.util.SplittableRandom;
 
 public final class PhonologyGenerator {
-
-    /** 音素音色标签，用于按群系与生计加权 */
-    public enum ToneTag {
-        FRONT_HIGH,   // 前高元音（清亮、冷冽）
-        BACK_LOW,     // 后低元音（厚重、干燥）
-        SIBILANT,     // 清擦音 / 咝音（风雪、冰裂感）
-        GUTTERAL,     // 小舌 / 软腭 / 喉音（砂砾、古碑感）
-        LIQUID_NASAL  // 边音 / 鼻音（海风、河谷感）
-    }
-
-    /** 群系/文化音色预设 */
-    public enum BiomeStyle {
-        ICE_CAVE(Map.of(
-                ToneTag.FRONT_HIGH, 4.5,
-                ToneTag.SIBILANT, 4.0,
-                ToneTag.LIQUID_NASAL, 1.5,
-                ToneTag.BACK_LOW, 0.4,
-                ToneTag.GUTTERAL, 0.5
-        )),
-        DESERT(Map.of(
-                ToneTag.BACK_LOW, 4.5,
-                ToneTag.GUTTERAL, 4.0,
-                ToneTag.SIBILANT, 1.2,
-                ToneTag.FRONT_HIGH, 0.4,
-                ToneTag.LIQUID_NASAL, 0.7
-        )),
-        MARITIME(Map.of(
-                ToneTag.LIQUID_NASAL, 4.2,
-                ToneTag.FRONT_HIGH, 2.5,
-                ToneTag.SIBILANT, 1.8,
-                ToneTag.BACK_LOW, 1.2,
-                ToneTag.GUTTERAL, 0.5
-        )),
-        NEUTRAL(Map.of());
-
-        private final Map<ToneTag, Double> weights;
-
-        BiomeStyle(Map<ToneTag, Double> weights) {
-            this.weights = weights;
-        }
-
-        public double weightFor(Set<ToneTag> tags) {
-            double score = 1.0;
-            for (ToneTag tag : tags) {
-                score *= weights.getOrDefault(tag, 1.0);
-            }
-            return score;
-        }
-    }
-
-    /** 单个音素：Unicode IPA 符号、可读转写、元辅音标记与音色标签 */
-    public record Phoneme(String ipa, String latin, boolean vowel, Set<ToneTag> tags) {}
-
-    /** 某个文化专属的音系 */
-    public record Phonology(BiomeStyle style, List<Phoneme> consonants, List<Phoneme> vowels) {}
-
-    /** 生成结果：同时保留 IPA 读音和游戏内拼写 */
-    public record GeneratedWord(String ipa, String latin) {}
 
     private static final String[] SYLLABLE_PATTERNS = {"CV", "CV", "CVC", "VC"};
 
@@ -144,11 +89,11 @@ public final class PhonologyGenerator {
     private PhonologyGenerator() {}
 
     /** 根据文化种子和群系音色预设抽取专属元辅音集合 */
-    public static Phonology createPhonology(long cultureSeed, BiomeStyle style) {
+    public static CulturePhonology createPhonology(long cultureSeed, BiomeStyle style) {
         SplittableRandom rand = new SplittableRandom(SeedUtils.mix64(cultureSeed ^ 0x517CC1B727220A95L));
         int consonantCount = 7 + rand.nextInt(4); // 7..10 个辅音
         int vowelCount = 4 + rand.nextInt(3);     // 4..6 个元音
-        return new Phonology(
+        return new CulturePhonology(
                 style,
                 weightedSample(CONSONANT_POOL, consonantCount, style, rand),
                 weightedSample(VOWEL_POOL, vowelCount, style, rand)
@@ -156,7 +101,7 @@ public final class PhonologyGenerator {
     }
 
     /** 按文化音系生成指定音节数的词 */
-    public static GeneratedWord generateWord(Phonology phonology, long wordSeed, int syllables) {
+    public static GeneratedWord generateWord(CulturePhonology phonology, long wordSeed, int syllables) {
         SplittableRandom rand = new SplittableRandom(SeedUtils.mix64(wordSeed));
         StringBuilder ipa = new StringBuilder("/");
         StringBuilder latin = new StringBuilder();

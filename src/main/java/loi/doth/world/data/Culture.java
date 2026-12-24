@@ -1,7 +1,7 @@
-package loi.doth.world.model.data;
+package loi.doth.world.data;
 
 import java.util.List;
-import loi.doth.world.engine.generation.PhonologyGenerator;
+import loi.doth.world.data.Phonology.CulturePhonology;
 
 public record Culture(
     String name,
@@ -11,5 +11,5 @@ public record Culture(
     String colorPalette,
     List<String> sacredDeities,
     String primaryDialect,
-    PhonologyGenerator.Phonology phonology
+    CulturePhonology phonology
 ) {}

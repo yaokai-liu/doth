@@ -2,7 +2,7 @@ package loi.doth.world.engine.generation;
 
 import loi.doth.world.engine.generation.config.GeographyGenConfig;
 import loi.doth.world.engine.generation.config.GeographyGenConfig.BiomeEntry;
-import loi.doth.world.model.data.Geography;
+import loi.doth.world.data.Geography;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -12,11 +12,6 @@ import java.util.Random;
 import java.util.Set;
 
 public class GeographyGenerator {
-    public static List<Geography> generateGeography(long seed) {
-        GeographyGenConfig config = GeographyGenConfig.loadStrict();
-        return generateGeography(seed, config);
-    }
-
     public static List<Geography> generateGeography(long seed, GeographyGenConfig config) {
         Random rand = new Random(seed);
         List<Geography> regions = new ArrayList<>();

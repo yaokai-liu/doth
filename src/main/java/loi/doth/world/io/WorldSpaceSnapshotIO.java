@@ -1,15 +1,15 @@
-package loi.doth.world.model.io;
+package loi.doth.world.io;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParseException;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
-import loi.doth.world.model.data.WorldSpaceSnapshot;
-import loi.doth.world.model.data.WorldSpaceSnapshot.BorderSegment;
-import loi.doth.world.model.data.WorldSpaceSnapshot.Settlement;
-import loi.doth.world.model.data.WorldSpaceSnapshot.SiteAnchor;
-import loi.doth.world.model.data.WorldSpaceSnapshot.TerritoryField;
+import loi.doth.world.data.WorldSpaceSnapshot;
+import loi.doth.world.data.WorldSpaceSnapshot.BorderSegment;
+import loi.doth.world.data.WorldSpaceSnapshot.Settlement;
+import loi.doth.world.data.WorldSpaceSnapshot.SiteAnchor;
+import loi.doth.world.data.WorldSpaceSnapshot.TerritoryField;
 
 import java.io.IOException;
 import java.io.Reader;

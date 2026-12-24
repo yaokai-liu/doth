@@ -1,19 +1,14 @@
 package loi.doth.world.engine.generation;
 
-import loi.doth.world.engine.generation.PhonologyGenerator.BiomeStyle;
-import loi.doth.world.engine.generation.PhonologyGenerator.Phonology;
 import loi.doth.world.engine.generation.config.CultureGenConfig;
-import loi.doth.world.model.data.Culture;
-import loi.doth.world.model.data.Geography;
+import loi.doth.world.data.Culture;
+import loi.doth.world.data.Geography;
+import loi.doth.world.data.Phonology.*;
 
 import java.util.List;
 import java.util.Random;
 
 public class CultureGenerator {
-    public static Culture generateCulture(List<Geography> regions, long cultureSeed) {
-        CultureGenConfig config = CultureGenConfig.loadStrict();
-        return generateCulture(regions, cultureSeed, config);
-    }
 
     public static Culture generateCulture(List<Geography> regions, long cultureSeed, CultureGenConfig config) {
         Random rand = new Random(cultureSeed);
@@ -25,7 +20,7 @@ public class CultureGenerator {
         }
         BiomeStyle style = config.resolveBiomeStyle(sampledBiome);
 
-        Phonology phonology = PhonologyGenerator.createPhonology(cultureSeed, style);
+        CulturePhonology phonology = PhonologyGenerator.createPhonology(cultureSeed, style);
 
         String countryName = PhonologyGenerator
                 .generateWord(phonology, cultureSeed, config.countryNameSyllables)

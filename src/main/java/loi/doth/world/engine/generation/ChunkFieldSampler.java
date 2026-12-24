@@ -1,7 +1,7 @@
 package loi.doth.world.engine.generation;
 
+import loi.doth.world.data.Phonology.BiomeStyle;
 import loi.doth.world.engine.generation.config.EvolutionConfig;
-import loi.doth.world.engine.generation.PhonologyGenerator.BiomeStyle;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -35,10 +35,18 @@ public final class ChunkFieldSampler {
         }
     }
 
-    /** 真机与无头模拟共用的区块群系查询接口 */
+    /** 真机与无头模拟共用的区块群系与高程查询接口 */
     @FunctionalInterface
     public interface BiomeSampler {
         BiomeBand sampleChunk(int chunkX, int chunkZ);
+
+        default BiomeBand sampleChunkAtEra(int chunkX, int chunkZ, int era) {
+            return sampleChunk(chunkX, chunkZ);
+        }
+
+        default int sampleElevationMilliAtEra(int chunkX, int chunkZ, int era) {
+            return 0;
+        }
     }
 
     /** 预设储量的资源点（可随科技/魔法等级提升解锁隐藏储量） */
@@ -65,20 +73,35 @@ public final class ChunkFieldSampler {
 
     private ChunkFieldSampler() {}
 
-    /** 开发期使用的确定性群系场 */
+    /** 委托 TerrainSimulator：先跑前史地质模拟，此后每 era 慢速推进地质轮次 */
     public static BiomeSampler mockSampler(long geoSeed) {
-        return (chunkX, chunkZ) -> {
-            double continental = fbm(geoSeed ^ 0x11A1L, chunkX * 0.045, chunkZ * 0.045);
-            double temp = fbm(geoSeed ^ 0x22B2L, chunkX * 0.038 + 19.3, chunkZ * 0.038 - 7.1);
-            double frostPocket = fbm(geoSeed ^ 0x33C3L, chunkX * 0.09 - 5.4, chunkZ * 0.09 + 12.8);
+        return mockSampler(
+                geoSeed,
+                TerrainSimulator.DEFAULT_PREHISTORY_TICKS,
+                TerrainSimulator.DEFAULT_GEO_TICKS_PER_ERA
+        );
+    }
 
-            if (continental < -0.22) return BiomeBand.OCEAN;
-            if (continental < -0.11) return BiomeBand.COAST;
-            if (temp < -0.18 && frostPocket > 0.05) return BiomeBand.ICE_CAVES;
-            if (temp > 0.22) return BiomeBand.DESERT;
-            if (continental > 0.34) return BiomeBand.MOUNTAINS;
-            if (frostPocket > 0.14) return BiomeBand.FOREST;
-            return BiomeBand.PLAINS;
+    public static BiomeSampler mockSampler(long geoSeed, int preHistoryTicks, int ticksPerEra) {
+        int safePre = Math.max(100, preHistoryTicks);
+        int safeStep = Math.max(1, ticksPerEra);
+        return new BiomeSampler() {
+            @Override
+            public BiomeBand sampleChunk(int chunkX, int chunkZ) {
+                return TerrainSimulator.sampleBiomeAtTick(geoSeed, chunkX, chunkZ, safePre);
+            }
+
+            @Override
+            public BiomeBand sampleChunkAtEra(int chunkX, int chunkZ, int era) {
+                int geoTick = safePre + Math.max(0, era) * safeStep;
+                return TerrainSimulator.sampleBiomeAtTick(geoSeed, chunkX, chunkZ, geoTick);
+            }
+
+            @Override
+            public int sampleElevationMilliAtEra(int chunkX, int chunkZ, int era) {
+                int geoTick = safePre + Math.max(0, era) * safeStep;
+                return TerrainSimulator.sampleElevationMilliAtTick(geoSeed, chunkX, chunkZ, geoTick);
+            }
         };
     }
 
@@ -130,7 +153,7 @@ public final class ChunkFieldSampler {
         return resource * w + biome.baseSuitability() * (1.0 - w);
     }
 
-    /** 按据点坐标、群系与 EconomyGenConfig 预设周边资源点及储量 */
+    /** 按据点坐标、群系与 EvolutionConfig 预设周边资源点及储量 */
     public static List<ResourceDeposit> buildDepositsForSite(
             long worldSeed,
             String idPrefix,

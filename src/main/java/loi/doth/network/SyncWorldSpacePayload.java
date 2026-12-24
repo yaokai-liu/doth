@@ -2,11 +2,11 @@ package loi.doth.network;
 
 import io.netty.buffer.ByteBuf;
 import loi.doth.Doth;
-import loi.doth.world.model.data.WorldSpaceSnapshot;
-import loi.doth.world.model.data.WorldSpaceSnapshot.BorderSegment;
-import loi.doth.world.model.data.WorldSpaceSnapshot.Settlement;
-import loi.doth.world.model.data.WorldSpaceSnapshot.SiteAnchor;
-import loi.doth.world.model.data.WorldSpaceSnapshot.TerritoryField;
+import loi.doth.world.data.WorldSpaceSnapshot;
+import loi.doth.world.data.WorldSpaceSnapshot.BorderSegment;
+import loi.doth.world.data.WorldSpaceSnapshot.Settlement;
+import loi.doth.world.data.WorldSpaceSnapshot.SiteAnchor;
+import loi.doth.world.data.WorldSpaceSnapshot.TerritoryField;
 import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;

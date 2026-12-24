@@ -1,6 +1,6 @@
-package loi.doth.world.model.data;
+package loi.doth.world.data;
 
-import loi.doth.world.engine.generation.PhonologyGenerator.BiomeStyle;
+import loi.doth.world.data.Phonology.BiomeStyle;
 
 import java.util.List;
 import java.util.Locale;

@@ -1,6 +1,6 @@
 package loi.doth.world.engine.generation.config;
 
-import loi.doth.world.engine.generation.PhonologyGenerator.BiomeStyle;
+import loi.doth.world.data.Phonology.BiomeStyle;
 import loi.doth.world.engine.generation.config.HistoryConfigManager.ConfigSpec;
 
 import java.nio.file.Path;
