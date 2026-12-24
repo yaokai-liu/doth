@@ -1,10 +1,12 @@
-package loi.doth.world.engine;
+package loi.doth.world.engine.generation;
 
-import loi.doth.world.engine.ChunkFieldSampler.BiomeBand;
-import loi.doth.world.engine.ChunkFieldSampler.BiomeSampler;
+import loi.doth.world.engine.generation.ChunkFieldSampler.BiomeBand;
+import loi.doth.world.engine.generation.ChunkFieldSampler.BiomeSampler;
 import loi.doth.world.engine.generation.PhonologyGenerator.BiomeStyle;
+import loi.doth.world.engine.generation.config.WorldSpaceConfig;
 
 import java.util.ArrayList;
+import java.util.Objects;
 import java.util.List;
 
 public final class SettlementEvaluator {
@@ -55,6 +57,31 @@ public final class SettlementEvaluator {
                     0.32,
                     0.82,
                     64.0
+            );
+        }
+
+        public static SettlementFieldParams fromConfig(WorldSpaceConfig cfg) {
+            Objects.requireNonNull(cfg, "cfg must not be null");
+            WorldSpaceConfig.SettlementSettings st = Objects.requireNonNull(
+                    cfg.settlements, "cfg.settlements must not be null"
+            );
+            WorldSpaceConfig.MigrationSettings mg = Objects.requireNonNull(
+                    cfg.migration, "cfg.migration must not be null"
+            );
+            return new SettlementFieldParams(
+                    st.cellSizeChunks,
+                    st.minSpacingChunks,
+                    st.minSuitability,
+                    st.spawnChance,
+                    st.influenceScaleChunks,
+                    st.minClaimThreshold,
+                    st.initialInfluenceFactor,
+                    st.resourceWeight,
+                    mg.minOutpostDistance,
+                    mg.maxOutpostDistance,
+                    mg.ownTerritoryPenalty,
+                    mg.foreignTerritoryPenalty,
+                    mg.territoryCheckRadius
             );
         }
     }

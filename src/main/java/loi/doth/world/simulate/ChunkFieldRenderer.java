@@ -1,28 +1,37 @@
-package loi.doth.world.sim;
+package loi.doth.world.simulate;
 
-import loi.doth.world.engine.generation.config.PolityGenConfig;
-import loi.doth.world.model.data.Culture;
-import loi.doth.world.engine.ChunkFieldSampler;
-import loi.doth.world.engine.ChunkFieldSampler.BiomeBand;
-import loi.doth.world.engine.ChunkFieldSampler.BiomeSampler;
-import loi.doth.world.engine.HistoryEvolutionEngine;
-import loi.doth.world.engine.HistoryEvolutionEngine.ChunkEraState;
-import loi.doth.world.engine.HistoryEvolutionEngine.EvolutionBundle;
-import loi.doth.world.engine.HistoryEvolutionEngine.EvolvedCulture;
-import loi.doth.world.engine.HistoryEvolutionEngine.EvolvedFigure;
-import loi.doth.world.engine.HistoryEvolutionEngine.SettlementLifecycle;
-import loi.doth.world.engine.SeedUtils;
-import loi.doth.world.engine.SettlementEvaluator.SettlementFieldParams;
-import loi.doth.world.engine.SettlementEvaluator.SettlementPoint;
+import loi.doth.world.engine.generation.ChunkFieldSampler;
+import loi.doth.world.engine.generation.ChunkFieldSampler.BiomeBand;
+import loi.doth.world.engine.generation.ChunkFieldSampler.BiomeSampler;
+import loi.doth.world.engine.generation.HistoryEvolutionEngine;
+import loi.doth.world.engine.generation.HistoryEvolutionEngine.ChunkEraState;
+import loi.doth.world.engine.generation.HistoryEvolutionEngine.EvolutionBundle;
+import loi.doth.world.engine.generation.HistoryEvolutionEngine.EvolvedCulture;
+import loi.doth.world.engine.generation.HistoryEvolutionEngine.EvolvedFigure;
+import loi.doth.world.engine.generation.HistoryEvolutionEngine.RoadPoint;
+import loi.doth.world.engine.generation.HistoryEvolutionEngine.RoadSegment;
+import loi.doth.world.engine.generation.HistoryEvolutionEngine.SettlementLifecycle;
 import loi.doth.world.engine.generation.PhonologyGenerator;
 import loi.doth.world.engine.generation.PhonologyGenerator.GeneratedWord;
 import loi.doth.world.engine.generation.PhonologyGenerator.Phonology;
+import loi.doth.world.engine.generation.SeedUtils;
+import loi.doth.world.engine.generation.SettlementEvaluator.SettlementFieldParams;
+import loi.doth.world.engine.generation.SettlementEvaluator.SettlementPoint;
+import loi.doth.world.engine.generation.WorldGenerator.WorldGenerationResult;
+import loi.doth.world.engine.generation.WorldSpaceGenerator;
+import loi.doth.world.engine.generation.WorldSpaceGenerator.GeneratedWorldSpace;
+import loi.doth.world.engine.generation.config.CultureGenConfig;
+import loi.doth.world.engine.generation.config.DungeonGenConfig;
+import loi.doth.world.engine.generation.config.PolityGenConfig;
+import loi.doth.world.engine.generation.config.WorldSpaceConfig;
+import loi.doth.world.model.data.Culture;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 public final class ChunkFieldRenderer {
 
@@ -54,26 +63,57 @@ public final class ChunkFieldRenderer {
     private ChunkFieldRenderer() {}
 
     /** 渲染无限世界指定区块视口（1 像素 = 1 区块）为 Visualizer JSON 负载 */
-    public static String renderChunkWindowJson(long worldSeed, int ox, int oz, int size, int step, int era) {
+    public static String renderChunkWindowJson(
+            WorldGenerationResult world,
+            int ox,
+            int oz,
+            int size,
+            int step,
+            int era
+    ) {
+        long worldSeed = world.archive().getWorldSeed();
         long geoSeed = SeedUtils.getGeoSeed(worldSeed);
         long dungeonSeed = SeedUtils.getDungeonSeed(worldSeed);
 
-        int eraCount = Math.max(1, PolityGenConfig.loadStrict().eras);
+        WorldSpaceConfig spaceCfg = WorldSpaceConfig.loadStrict();
+        CultureGenConfig cultureCfg = CultureGenConfig.loadStrict();
+        PolityGenConfig polityCfg = PolityGenConfig.loadStrict();
+        DungeonGenConfig dungeonCfg = DungeonGenConfig.loadStrict();
+
+        int eraCount = Math.max(1, polityCfg.eras);
         int clampedEra = Math.clamp(era, 0, eraCount - 1);
 
         BiomeSampler sampler = ChunkFieldSampler.mockSampler(geoSeed);
-        SettlementFieldParams params = SettlementFieldParams.defaults();
+        SettlementFieldParams params = SettlementFieldParams.fromConfig(spaceCfg);
 
-        int margin = (int) Math.ceil((params.influenceScaleChunks() * 1.42 * 2.2) / 0.58) + 62 + 32;
+        int cellSize = Math.max(16, spaceCfg.settlements.cellSizeChunks);
+        int rawMargin = (int) Math.ceil((params.influenceScaleChunks() * 1.42 * 2.2) / 0.58)
+                + (int) Math.ceil(spaceCfg.migration.maxOutpostDistance * 2.0)
+                + 256;
+        int margin = ((rawMargin + cellSize - 1) / cellSize) * cellSize;
         int spanChunks = size * step;
+        int seedMinX = Math.floorDiv(ox - margin, cellSize) * cellSize;
+        int seedMinZ = Math.floorDiv(oz - margin, cellSize) * cellSize;
+        int seedMaxX = (Math.floorDiv(ox + spanChunks + margin, cellSize) + 1) * cellSize;
+        int seedMaxZ = (Math.floorDiv(oz + spanChunks + margin, cellSize) + 1) * cellSize;
 
-        EvolutionBundle bundle = HistoryEvolutionEngine.evolveWindow(
+        GeneratedWorldSpace initialSpace = WorldSpaceGenerator.seedInitialWindow(
                 worldSeed,
                 sampler,
-                ox - margin,
-                oz - margin,
-                ox + spanChunks + margin,
-                oz + spanChunks + margin,
+                seedMinX,
+                seedMinZ,
+                seedMaxX,
+                seedMaxZ,
+                spaceCfg,
+                cultureCfg,
+                polityCfg,
+                dungeonCfg
+        );
+
+        EvolutionBundle bundle = HistoryEvolutionEngine.evolveFromInitialSpace(
+                worldSeed,
+                sampler,
+                initialSpace,
                 eraCount,
                 params
         );
@@ -93,42 +133,46 @@ public final class ChunkFieldRenderer {
         int[] polityIdx = new int[total];
         int[] siteType = new int[total];
 
-        for (int dz = 0; dz < size; dz++) {
+        ChunkEraState[] states = new ChunkEraState[total];
+        IntStream.range(0, size).parallel().forEach(dz -> {
             int cz = oz + dz * step;
+            int rowOffset = dz * size;
             for (int dx = 0; dx < size; dx++) {
                 int cx = ox + dx * step;
-                int i = dz * size + dx;
-
-                ChunkEraState state = HistoryEvolutionEngine.sampleEraStateAtChunk(
+                states[rowOffset + dx] = HistoryEvolutionEngine.sampleEraStateAtChunk(
                         geoSeed, sampler, nearby, cx, cz, clampedEra, params
                 );
-                biomeIdx[i] = state.biome().ordinal();
+            }
+        });
 
-                if (state.culturalPresence() != null) {
-                    DisplayEntry display = resolveCultureDisplay(
-                            state.culturalPresence(), evolvedCultures, cultureDisplayCache
-                    );
-                    cultureIdx[i] = registerEntry(
-                            state.culturalPresence().point().cultureId(),
-                            display,
-                            cultureIdxMap,
-                            localCultures
-                    );
-                } else {
-                    cultureIdx[i] = -1;
-                }
+        for (int i = 0; i < total; i++) {
+            ChunkEraState state = states[i];
+            biomeIdx[i] = state.biome().ordinal();
 
-                if (state.activePolity() != null) {
-                    DisplayEntry display = resolvePolityDisplay(state.activePolity(), polityDisplayCache);
-                    polityIdx[i] = registerEntry(
-                            state.activePolity().point().polityId(),
-                            display,
-                            polityIdxMap,
-                            localPolities
-                    );
-                } else {
-                    polityIdx[i] = -1;
-                }
+            if (state.culturalPresence() != null) {
+                DisplayEntry display = resolveCultureDisplay(
+                        state.culturalPresence(), evolvedCultures, cultureDisplayCache
+                );
+                cultureIdx[i] = registerEntry(
+                        state.culturalPresence().point().cultureId(),
+                        display,
+                        cultureIdxMap,
+                        localCultures
+                );
+            } else {
+                cultureIdx[i] = -1;
+            }
+
+            if (state.activePolity() != null) {
+                DisplayEntry display = resolvePolityDisplay(state.activePolity(), polityDisplayCache);
+                polityIdx[i] = registerEntry(
+                        state.activePolity().point().polityId(),
+                        display,
+                        polityIdxMap,
+                        localPolities
+                );
+            } else {
+                polityIdx[i] = -1;
             }
         }
 
@@ -174,6 +218,23 @@ public final class ChunkFieldRenderer {
 
         List<EvolvedFigure> activeFigures = bundle.figures().stream()
                 .filter(f -> f.era() == clampedEra && polityIdxMap.containsKey(f.polityId()))
+                .toList();
+
+        int viewMinX = ox;
+        int viewMinZ = oz;
+        int viewMaxX = ox + spanChunks;
+        int viewMaxZ = oz + spanChunks;
+        List<RoadSegment> activeRoads = bundle.roads().stream()
+                .filter(r -> r.builtEra() <= clampedEra && r.waypoints().size() >= 2)
+                .filter(r -> {
+                    for (RoadPoint pt : r.waypoints()) {
+                        if (pt.x() >= viewMinX && pt.x() <= viewMaxX
+                                && pt.z() >= viewMinZ && pt.z() <= viewMaxZ) {
+                            return true;
+                        }
+                    }
+                    return false;
+                })
                 .toList();
 
         StringBuilder sb = new StringBuilder(total * 10 + 1024);
@@ -241,6 +302,24 @@ public final class ChunkFieldRenderer {
                     .append(",\"name\":").append(q(ef.figure().nameKey()))
                     .append(",\"title\":").append(q(ef.figure().titleKey())).append('}');
         }
+        sb.append("],\"roads\":[");
+        for (int i = 0; i < activeRoads.size(); i++) {
+            if (i > 0) sb.append(',');
+            RoadSegment r = activeRoads.get(i);
+            sb.append("{\"id\":").append(q(r.roadId()))
+                    .append(",\"from\":").append(q(r.fromSettlementId()))
+                    .append(",\"to\":").append(q(r.toSettlementId()))
+                    .append(",\"crossPolity\":").append(r.crossPolity())
+                    .append(",\"builtEra\":").append(r.builtEra())
+                    .append(",\"points\":[");
+            List<RoadPoint> pts = r.waypoints();
+            for (int j = 0; j < pts.size(); j++) {
+                if (j > 0) sb.append(',');
+                RoadPoint pt = pts.get(j);
+                sb.append('[').append(pt.x()).append(',').append(pt.z()).append(']');
+            }
+            sb.append("]}");
+        }
         sb.append("],\"b\":");
         appendIntArray(sb, biomeIdx);
         sb.append(",\"c\":");
@@ -253,6 +332,16 @@ public final class ChunkFieldRenderer {
         return sb.toString();
     }
 
+    private static int stablePaletteIndex(String id, int paletteSize) {
+        int h = id == null ? 0 : id.hashCode();
+        h ^= (h >>> 16);
+        h *= 0x7feb352d;
+        h ^= (h >>> 15);
+        h *= 0x846ca68b;
+        h ^= (h >>> 16);
+        return Math.floorMod(h, paletteSize);
+    }
+
     private static DisplayEntry resolvePolityDisplay(
             SettlementLifecycle life,
             Map<String, DisplayEntry> cache
@@ -263,8 +352,8 @@ public final class ChunkFieldRenderer {
             long stableSeed = SeedUtils.mix64(k.hashCode() * 0x9E3779B97F4A7C15L ^ 0xBF58476D1CE4E5B9L);
             Phonology phonology = PhonologyGenerator.createPhonology(stableSeed, sp.style());
             GeneratedWord word = PhonologyGenerator.generateWord(phonology, stableSeed ^ 0x1111L, 2);
-            int colorIndex = Math.floorMod((int) (stableSeed ^ (stableSeed >>> 32)), PALETTE.length);
-            return new DisplayEntry(life, word.latin(), word.ipa(), PALETTE[colorIndex]);
+            String color = PALETTE[stablePaletteIndex(k, PALETTE.length)];
+            return new DisplayEntry(life, word.latin(), word.ipa(), color);
         });
     }
 
@@ -277,19 +366,19 @@ public final class ChunkFieldRenderer {
         String key = sp.cultureId();
         return cache.computeIfAbsent(key, k -> {
             long stableSeed = SeedUtils.mix64(k.hashCode() * 0xD1B54A32D192ED03L ^ 0x94D049BB133111EBL);
-            int colorIndex = Math.floorMod((int) (stableSeed ^ (stableSeed >>> 32)), PALETTE.length);
+            String fallbackColor = PALETTE[stablePaletteIndex(k, PALETTE.length)];
             EvolvedCulture evolved = evolvedCultures.get(k);
             if (evolved != null) {
                 Culture culture = evolved.culture();
                 GeneratedWord word = PhonologyGenerator.generateWord(culture.phonology(), stableSeed ^ 0x2222L, 2);
                 String color = (culture.colorPalette() != null && !culture.colorPalette().isBlank())
                         ? culture.colorPalette()
-                        : PALETTE[colorIndex];
+                        : fallbackColor;
                 return new DisplayEntry(life, culture.name(), word.ipa(), color);
             }
             Phonology phonology = PhonologyGenerator.createPhonology(stableSeed, sp.style());
             GeneratedWord word = PhonologyGenerator.generateWord(phonology, stableSeed ^ 0x2222L, 2);
-            return new DisplayEntry(life, word.latin(), word.ipa(), PALETTE[colorIndex]);
+            return new DisplayEntry(life, word.latin(), word.ipa(), fallbackColor);
         });
     }
 

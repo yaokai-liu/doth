@@ -54,7 +54,7 @@ public final class HistoryConfigManager {
     ) {
         public String toPlainMessage() {
             return headline + "\n"
-                    + "File: " + configPath + " not exists.\n"
+                    + "Path: " + configPath + "\n"
                     + "Reason: " + detail + "\n"
                     + "Download: " + downloadUrl;
         }
@@ -214,9 +214,7 @@ public final class HistoryConfigManager {
     }
 
     private static String formatError(String headline, Path path, String detail, String downloadUrl) {
-        return headline + ": " + path
-                + " (" + detail + "). "
-                + "Auto-generation is disabled. Please download a valid file from: "
-                + downloadUrl;
+        return headline + ": \n" + path
+                + " (" + detail + "). ";
     }
 }

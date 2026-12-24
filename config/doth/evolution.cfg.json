@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "lineage": {
+    "driftPadChunks": 96,
+    "eraZeroFoundChance": 0.45,
+    "minDelayedStartEra": 1,
+    "delayedStartSpan": 8,
+    "rebuildMinDist": 10.0,
+    "rebuildMaxDist": 28.0,
+    "rebuildAttempts": 12,
+    "minHiatusEras": 3,
+    "hiatusSpanEras": 7,
+    "maxOutpostWindows": 2,
+    "outpostFirstOffset": 2,
+    "outpostWindowStride": 4,
+    "outpostWindowJitter": 4,
+    "rebuildCultureBranchChance": 0.45,
+    "migrationCultureBranchChance": 0.35
+  },
+  "territory": {
+    "minGrowthScale": 0.18,
+    "secondaryOutpostSynergy": 0.35,
+    "encirclementRadius": 85.0,
+    "encirclementCosThreshold": -0.5
+  },
+  "population": {
+    "initialPopulation": 36.0,
+    "collapsePopulationThreshold": 2.0,
+    "initialTechLevel": 0.35,
+    "techBaseGainPerEra": 0.14,
+    "techLogPopFactor": 0.035,
+    "baseConsumptionPerCapita": 1.0,
+    "techConsumptionFactor": 0.04,
+    "maxSurplusRatio": 1.2,
+    "maxTechGrowthCapBase": 0.04,
+    "maxTechGrowthCapBonus": 0.18,
+    "techGrowthPerLevel": 0.032,
+    "growthSurplusBase": 0.06,
+    "growthSurplusTechSlope": 0.025,
+    "maxDecayRate": 0.28,
+    "baseDecayRate": 0.08,
+    "decayTechNumerator": 0.14,
+    "decayTechSlope": 0.5,
+    "depletionFactor": 0.35,
+    "scaleRefPopulation": 45.0,
+    "surplusPerMigrationAttempt": 0.35,
+    "maxOutpostsPerLineage": 12,
+    "techReachBase": 0.72,
+    "techReachMaxBonus": 0.85,
+    "techReachPerLevel": 0.14,
+    "minScaleFactor": 0.22,
+    "maxScaleFactor": 1.55
+  },
+  "deposits": {
+    "minDepositsPerSite": 2,
+    "maxDepositsPerSite": 3,
+    "scatterRadiusChunks": 14.0,
+    "baseReserveMin": 260.0,
+    "baseReserveRichnessScale": 520.0,
+    "baseReserveJitter": 240.0,
+    "hiddenReserveMin": 180.0,
+    "hiddenReserveRichnessScale": 420.0,
+    "unlockTechBase": 1.6,
+    "unlockTechPerIndex": 1.35,
+    "unlockTechJitter": 0.9,
+    "maxYieldBase": 28.0,
+    "maxYieldRichnessScale": 38.0,
+    "techYieldMultiplier": 0.12
+  },
+  "trade": {
+    "ownBaseRetentionRatio": 0.60,
+    "sharedPoolRatio": 0.40,
+    "noTradeChance": 0.45,
+    "minAttitudeTreatment": 0.04,
+    "attitudeTreatmentSpan": 0.22
+  },
+  "roads": {
+    "gridStepChunks": 4,
+    "searchPadCells": 8,
+    "maxSpanChunks": 96.0,
+    "corridorChunks": 10.0,
+    "maxMigrationBonus": 0.28,
+    "crossPolityAttitudeBonus": 0.35,
+    "defaultStepCost": 1.0,
+    "endpointFallbackCost": 8.0,
+    "blockedBiomes": [
+      "OCEAN",
+      "ICE_CAVES"
+    ],
+    "noMigrationBonusBiomes": [
+      "OCEAN",
+      "ICE_CAVES",
+      "MOUNTAINS"
+    ],
+    "biomeStepCosts": {
+      "PLAINS": 1.0,
+      "COAST": 1.15,
+      "FOREST": 1.35,
+      "DESERT": 1.65,
+      "MOUNTAINS": 6.5
+    }
+  }
+}

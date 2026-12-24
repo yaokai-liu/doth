@@ -1,70 +1,82 @@
 {
   "schemaVersion": 1,
-  "worldExtent": 1000.0,
-  "settlements": {
-    "minInitialSettlements": 3,
-    "maxInitialSettlements": 6,
-    "minSpacing": 220.0,
-    "minSuitability": 0.45,
-    "defaultSuitability": 0.5,
+  "sampler": {
     "biomeSuitability": {
-      "Plains": 0.85,
-      "Forest": 0.75,
-      "Taiga": 0.55,
-      "Mountains": 0.45,
-      "Swamp": 0.4,
-      "Desert": 0.35,
-      "Tundra": 0.3,
-      "Ocean": 0.05
+      "OCEAN": 0.0,
+      "COAST": 0.72,
+      "DESERT": 0.36,
+      "PLAINS": 0.88,
+      "FOREST": 0.76,
+      "MOUNTAINS": 0.44,
+      "ICE_CAVES": 0.32
     },
-    "resourceSuitabilityBonus": {
-      "Water": 0.2,
-      "Iron": 0.08,
-      "Copper": 0.05,
-      "Gold": 0.05,
-      "Salt": 0.05,
-      "Timber": 0.08,
-      "Mana-Crystals": 0.06
-    },
-    "featureSuitabilityBonus": {
-      "River Valley": 0.2,
-      "Coastline": 0.15,
-      "Hot Springs": 0.1,
-      "Mountain Pass": 0.08,
-      "Dense Canopy": -0.05
+    "continentalFreq": 0.045,
+    "tempFreq": 0.038,
+    "tempOffsetX": 19.3,
+    "tempOffsetZ": -7.1,
+    "frostFreq": 0.09,
+    "frostOffsetX": -5.4,
+    "frostOffsetZ": 12.8,
+    "oceanThreshold": -0.22,
+    "coastThreshold": -0.11,
+    "iceTempThreshold": -0.18,
+    "iceFrostThreshold": 0.05,
+    "desertTempThreshold": 0.22,
+    "mountainContinentalThreshold": 0.34,
+    "forestFrostThreshold": 0.14,
+    "fbmOctaves": 3,
+    "fbmInitialAmp": 0.55,
+    "fbmLacunarity": 2.02,
+    "fbmGain": 0.48,
+    "preferredStyleCost": 0.58,
+    "nonMaritimeOceanCost": 2.35,
+    "mountainCost": 1.38,
+    "defaultBiomeCost": 1.0,
+    "warpFreq": 0.08,
+    "warpAmplitude": 5.5,
+    "resourceVeinFreq": 0.065,
+    "resourceVeinOffsetX": 3.1,
+    "resourceVeinOffsetZ": -4.7,
+    "resourceVeinWeight": 0.78,
+    "biomeResourceBonus": {
+      "OCEAN": 0.0,
+      "COAST": 0.16,
+      "DESERT": 0.10,
+      "PLAINS": 0.06,
+      "FOREST": 0.12,
+      "MOUNTAINS": 0.24,
+      "ICE_CAVES": 0.22
     }
   },
-  "connectivity": {
-    "maxNeighborsPerRegion": 4,
-    "maxEdgeDistance": 480.0,
-    "defaultTravelCost": 1.0,
-    "featureTravelMultiplier": {
-      "River Valley": 0.7,
-      "Coastline": 0.8,
-      "Mountain Pass": 1.25,
-      "Dense Canopy": 1.35,
-      "Cavern System": 1.4
-    }
+  "settlements": {
+    "cellSizeChunks": 64,
+    "minSpacingChunks": 140.0,
+    "minSuitability": 0.42,
+    "spawnChance": 0.62,
+    "cellMargin": 0.15,
+    "resourceWeight": 0.65,
+    "priorityScoreWeight": 0.65,
+    "priorityJitterWeight": 0.35,
+    "influenceScaleChunks": 26.0,
+    "minClaimThreshold": 0.38,
+    "initialInfluenceFactor": 0.42
   },
-  "interaction": {
-    "exchangeChance": 0.35,
-    "conflictChance": 0.25,
-    "cultureDivergenceCost": 320.0,
-    "migrationOnCollapseChance": 0.45
-  },
-  "ruins": {
-    "settlementCollapseRuinChance": 0.75,
-    "wildernessBattlefieldChance": 0.4,
-    "wildernessMigrationCampChance": 0.2,
-    "wildernessNaturalSiteChance": 0.3,
-    "minWildernessRuinSpacing": 110.0
-  },
-  "borders": {
-    "sampleGridResolution": 160,
-    "coreInfluenceStrength": 1.0,
-    "distanceDecayPower": 2.0,
-    "minClaimThreshold": 0.22,
-    "emitCultureFrontiers": true,
-    "emitWildernessEdges": true
+  "migration": {
+    "minOutpostDistance": 28.0,
+    "maxOutpostDistance": 72.0,
+    "outpostAttempts": 16,
+    "ownTerritoryPenalty": 0.32,
+    "foreignTerritoryPenalty": 0.82,
+    "territoryCheckRadius": 64.0,
+    "minPresenceFactor": 0.05,
+    "minSiteWeight": 0.08,
+    "pushMaturityWeight": 0.55,
+    "pushForeignWeight": 0.45,
+    "pullGainScale": 1.4,
+    "baseMigrationChance": 0.06,
+    "migrationPushCoeff": 0.44,
+    "migrationPullCoeff": 0.42,
+    "minMigrationChance": 0.02,
+    "maxMigrationChance": 0.92
   }
 }

@@ -1,6 +1,7 @@
 package loi.doth.world.engine.generation.config;
 
 import loi.doth.world.engine.generation.config.HistoryConfigManager.ConfigSpec;
+import loi.doth.world.engine.generation.config.HistoryConfigManager;
 
 import java.nio.file.Path;
 import java.util.Map;
@@ -11,192 +12,129 @@ public class WorldSpaceConfig {
             HistoryConfigManager.register(FILE_NAME, WorldSpaceConfig.class, WorldSpaceConfig::validate);
 
     public Integer schemaVersion;
-    public Double worldExtent;
+    public SamplerSettings sampler;
     public SettlementSettings settlements;
-    public ConnectivitySettings connectivity;
-    public InteractionSettings interaction;
-    public RuinSettings ruins;
-    public BorderSettings borders;
+    public MigrationSettings migration;
+
+    public static class SamplerSettings {
+        public Map<String, Double> biomeSuitability;
+        public Double continentalFreq;
+        public Double tempFreq;
+        public Double tempOffsetX;
+        public Double tempOffsetZ;
+        public Double frostFreq;
+        public Double frostOffsetX;
+        public Double frostOffsetZ;
+        public Double oceanThreshold;
+        public Double coastThreshold;
+        public Double iceTempThreshold;
+        public Double iceFrostThreshold;
+        public Double desertTempThreshold;
+        public Double mountainContinentalThreshold;
+        public Double forestFrostThreshold;
+        public Integer fbmOctaves;
+        public Double fbmInitialAmp;
+        public Double fbmLacunarity;
+        public Double fbmGain;
+        public Double preferredStyleCost;
+        public Double nonMaritimeOceanCost;
+        public Double mountainCost;
+        public Double defaultBiomeCost;
+        public Double warpFreq;
+        public Double warpAmplitude;
+        public Double resourceVeinFreq;
+        public Double resourceVeinOffsetX;
+        public Double resourceVeinOffsetZ;
+        public Double resourceVeinWeight;
+        public Map<String, Double> biomeResourceBonus;
+    }
 
     public static class SettlementSettings {
-        public Integer minInitialSettlements;
-        public Integer maxInitialSettlements;
-        public Double minSpacing;
+        public Integer cellSizeChunks;
+        public Double minSpacingChunks;
         public Double minSuitability;
-        public Double defaultSuitability;
-        public Map<String, Double> biomeSuitability;
-        public Map<String, Double> resourceSuitabilityBonus;
-        public Map<String, Double> featureSuitabilityBonus;
-    }
-
-    public static class ConnectivitySettings {
-        public Integer maxNeighborsPerRegion;
-        public Double maxEdgeDistance;
-        public Double defaultTravelCost;
-        public Map<String, Double> featureTravelMultiplier;
-    }
-
-    public static class InteractionSettings {
-        public Double exchangeChance;
-        public Double conflictChance;
-        public Double cultureDivergenceCost;
-        public Double migrationOnCollapseChance;
-    }
-
-    public static class RuinSettings {
-        public Double settlementCollapseRuinChance;
-        public Double wildernessBattlefieldChance;
-        public Double wildernessMigrationCampChance;
-        public Double wildernessNaturalSiteChance;
-        public Double minWildernessRuinSpacing;
-    }
-
-    public static class BorderSettings {
-        public Integer sampleGridResolution;
-        public Double coreInfluenceStrength;
-        public Double distanceDecayPower;
+        public Double spawnChance;
+        public Double cellMargin;
+        public Double resourceWeight;
+        public Double priorityScoreWeight;
+        public Double priorityJitterWeight;
+        public Double influenceScaleChunks;
         public Double minClaimThreshold;
-        public Boolean emitCultureFrontiers;
-        public Boolean emitWildernessEdges;
+        public Double initialInfluenceFactor;
+    }
+
+    public static class MigrationSettings {
+        public Double minOutpostDistance;
+        public Double maxOutpostDistance;
+        public Integer outpostAttempts;
+        public Double ownTerritoryPenalty;
+        public Double foreignTerritoryPenalty;
+        public Double territoryCheckRadius;
+        public Double minPresenceFactor;
+        public Double minSiteWeight;
+        public Double pushMaturityWeight;
+        public Double pushForeignWeight;
+        public Double pullGainScale;
+        public Double baseMigrationChance;
+        public Double migrationPushCoeff;
+        public Double migrationPullCoeff;
+        public Double minMigrationChance;
+        public Double maxMigrationChance;
     }
 
     public static WorldSpaceConfig loadStrict() {
         return HistoryConfigManager.loadStrict(SPEC);
     }
 
-    public double resolveSuitability(
-            String biomeType,
-            Iterable<String> resourceTags,
-            Iterable<String> terrainFeatures
-    ) {
-        double score = settlements.biomeSuitability.getOrDefault(
-                biomeType,
-                settlements.defaultSuitability
-        );
-        if (resourceTags != null) {
-            for (String tag : resourceTags) {
-                score += settlements.resourceSuitabilityBonus.getOrDefault(tag, 0.0);
-            }
-        }
-        if (terrainFeatures != null) {
-            for (String feature : terrainFeatures) {
-                score += settlements.featureSuitabilityBonus.getOrDefault(feature, 0.0);
-            }
-        }
-        return Math.max(0.0, Math.min(1.0, score));
+    private static void validate(WorldSpaceConfig cfg, Path path, String url) {
+        HistoryConfigManager.require(cfg.schemaVersion != null && cfg.schemaVersion == 1,
+                FILE_NAME, path, "Expected schemaVersion = 1.", url);
+
+        SamplerSettings sa = cfg.sampler;
+        HistoryConfigManager.require(sa != null && sa.biomeSuitability != null && sa.biomeResourceBonus != null,
+                FILE_NAME, path, "sampler section and biome maps are required.", url);
+        HistoryConfigManager.require(sa.fbmOctaves != null && sa.fbmOctaves >= 1
+                        && isPositive(sa.continentalFreq) && isPositive(sa.tempFreq) && isPositive(sa.frostFreq)
+                        && isPositive(sa.preferredStyleCost) && isPositive(sa.nonMaritimeOceanCost)
+                        && isPositive(sa.mountainCost) && isPositive(sa.defaultBiomeCost)
+                        && isNonNegative(sa.warpAmplitude) && isUnit(sa.resourceVeinWeight),
+                FILE_NAME, path, "Invalid sampler noise, cost or resource parameters.", url);
+
+        SettlementSettings st = cfg.settlements;
+        HistoryConfigManager.require(st != null && st.cellSizeChunks != null && st.cellSizeChunks >= 16,
+                FILE_NAME, path, "settlements.cellSizeChunks must be >= 16.", url);
+        HistoryConfigManager.require(isPositive(st.minSpacingChunks)
+                        && isUnit(st.minSuitability) && isUnit(st.spawnChance)
+                        && st.cellMargin != null && st.cellMargin >= 0.0 && st.cellMargin < 0.45
+                        && isUnit(st.resourceWeight)
+                        && isNonNegative(st.priorityScoreWeight) && isNonNegative(st.priorityJitterWeight)
+                        && isPositive(st.influenceScaleChunks) && isUnit(st.minClaimThreshold)
+                        && isUnit(st.initialInfluenceFactor),
+                FILE_NAME, path, "Invalid settlements parameters.", url);
+
+        MigrationSettings m = cfg.migration;
+        HistoryConfigManager.require(m != null && m.outpostAttempts != null && m.outpostAttempts >= 1,
+                FILE_NAME, path, "migration.outpostAttempts must be >= 1.", url);
+        HistoryConfigManager.require(isNonNegative(m.minOutpostDistance)
+                        && isPositive(m.maxOutpostDistance)
+                        && m.maxOutpostDistance >= m.minOutpostDistance
+                        && isUnit(m.ownTerritoryPenalty) && isUnit(m.foreignTerritoryPenalty)
+                        && isPositive(m.territoryCheckRadius) && isUnit(m.minPresenceFactor)
+                        && isNonNegative(m.minSiteWeight)
+                        && isUnit(m.minMigrationChance) && isUnit(m.maxMigrationChance)
+                        && m.minMigrationChance <= m.maxMigrationChance,
+                FILE_NAME, path, "Invalid migration parameters.", url);
     }
 
-    public double resolveTravelMultiplier(Iterable<String> terrainFeatures) {
-        double multiplier = 1.0;
-        if (terrainFeatures != null) {
-            for (String feature : terrainFeatures) {
-                multiplier *= connectivity.featureTravelMultiplier.getOrDefault(feature, 1.0);
-            }
-        }
-        return multiplier;
+    private static boolean isUnit(Double v) {
+        return v != null && Double.isFinite(v) && v >= 0.0 && v <= 1.0;
     }
 
-    private static void validate(WorldSpaceConfig cfg, Path path, String downloadUrl) {
-        HistoryConfigManager.require(
-                cfg.schemaVersion != null && cfg.schemaVersion == 1,
-                FILE_NAME, path, "Expected schemaVersion = 1.", downloadUrl
-        );
-        HistoryConfigManager.require(
-                isPositive(cfg.worldExtent),
-                FILE_NAME, path, "worldExtent must be finite and > 0.", downloadUrl
-        );
-
-        SettlementSettings s = cfg.settlements;
-        HistoryConfigManager.require(s != null, FILE_NAME, path, "settlements section is required.", downloadUrl);
-        HistoryConfigManager.require(
-                s.minInitialSettlements != null && s.maxInitialSettlements != null
-                        && s.minInitialSettlements > 0 && s.maxInitialSettlements >= s.minInitialSettlements,
-                FILE_NAME, path, "Require 0 < minInitialSettlements <= maxInitialSettlements.", downloadUrl
-        );
-        HistoryConfigManager.require(
-                isNonNegative(s.minSpacing) && s.minSpacing < cfg.worldExtent,
-                FILE_NAME, path, "Require 0 <= minSpacing < worldExtent.", downloadUrl
-        );
-        HistoryConfigManager.require(
-                isUnit(s.minSuitability) && isUnit(s.defaultSuitability),
-                FILE_NAME, path, "minSuitability and defaultSuitability must be in [0, 1].", downloadUrl
-        );
-        HistoryConfigManager.require(
-                s.biomeSuitability != null
-                        && s.resourceSuitabilityBonus != null
-                        && s.featureSuitabilityBonus != null,
-                FILE_NAME, path, "Suitability maps must not be null.", downloadUrl
-        );
-
-        ConnectivitySettings c = cfg.connectivity;
-        HistoryConfigManager.require(c != null, FILE_NAME, path, "connectivity section is required.", downloadUrl);
-        HistoryConfigManager.require(
-                c.maxNeighborsPerRegion != null && c.maxNeighborsPerRegion > 0,
-                FILE_NAME, path, "maxNeighborsPerRegion must be > 0.", downloadUrl
-        );
-        HistoryConfigManager.require(
-                isPositive(c.maxEdgeDistance) && isPositive(c.defaultTravelCost),
-                FILE_NAME, path, "maxEdgeDistance and defaultTravelCost must be > 0.", downloadUrl
-        );
-        HistoryConfigManager.require(
-                c.featureTravelMultiplier != null
-                        && c.featureTravelMultiplier.values().stream().allMatch(WorldSpaceConfig::isPositive),
-                FILE_NAME, path, "featureTravelMultiplier values must all be > 0.", downloadUrl
-        );
-
-        InteractionSettings i = cfg.interaction;
-        HistoryConfigManager.require(i != null, FILE_NAME, path, "interaction section is required.", downloadUrl);
-        HistoryConfigManager.require(
-                isUnit(i.exchangeChance) && isUnit(i.conflictChance)
-                        && (i.exchangeChance + i.conflictChance <= 1.0),
-                FILE_NAME, path, "exchangeChance and conflictChance must be in [0, 1] and sum to <= 1.0.", downloadUrl
-        );
-        HistoryConfigManager.require(
-                isPositive(i.cultureDivergenceCost) && isUnit(i.migrationOnCollapseChance),
-                FILE_NAME, path, "Invalid cultureDivergenceCost or migrationOnCollapseChance.", downloadUrl
-        );
-
-        RuinSettings r = cfg.ruins;
-        HistoryConfigManager.require(r != null, FILE_NAME, path, "ruins section is required.", downloadUrl);
-        HistoryConfigManager.require(
-                isUnit(r.settlementCollapseRuinChance)
-                        && isUnit(r.wildernessBattlefieldChance)
-                        && isUnit(r.wildernessMigrationCampChance)
-                        && isUnit(r.wildernessNaturalSiteChance),
-                FILE_NAME, path, "All ruin probabilities must be in [0, 1].", downloadUrl
-        );
-        HistoryConfigManager.require(
-                isNonNegative(r.minWildernessRuinSpacing),
-                FILE_NAME, path, "minWildernessRuinSpacing must be >= 0.", downloadUrl
-        );
-
-        BorderSettings b = cfg.borders;
-        HistoryConfigManager.require(b != null, FILE_NAME, path, "borders section is required.", downloadUrl);
-        HistoryConfigManager.require(
-                b.sampleGridResolution != null && b.sampleGridResolution >= 8,
-                FILE_NAME, path, "sampleGridResolution must be >= 8.", downloadUrl
-        );
-        HistoryConfigManager.require(
-                isPositive(b.coreInfluenceStrength)
-                        && isPositive(b.distanceDecayPower)
-                        && isNonNegative(b.minClaimThreshold),
-                FILE_NAME, path, "Invalid border influence parameters.", downloadUrl
-        );
-        HistoryConfigManager.require(
-                b.emitCultureFrontiers != null && b.emitWildernessEdges != null,
-                FILE_NAME, path, "emitCultureFrontiers and emitWildernessEdges are required.", downloadUrl
-        );
+    private static boolean isPositive(Double v) {
+        return v != null && Double.isFinite(v) && v > 0.0;
     }
 
-    private static boolean isUnit(Double value) {
-        return value != null && Double.isFinite(value) && value >= 0.0 && value <= 1.0;
-    }
-
-    private static boolean isPositive(Double value) {
-        return value != null && Double.isFinite(value) && value > 0.0;
-    }
-
-    private static boolean isNonNegative(Double value) {
-        return value != null && Double.isFinite(value) && value >= 0.0;
+    private static boolean isNonNegative(Double v) {
+        return v != null && Double.isFinite(v) && v >= 0.0;
     }
 }

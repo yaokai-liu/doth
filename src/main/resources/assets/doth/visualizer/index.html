@@ -79,6 +79,22 @@
         3: { name: 'SUNKEN_ARCHIVE (海岸)', rgb: [255, 140, 210] }
     };
 
+    const EVENT_LABELS = {
+        POLITY_RISE: '势力兴起',
+        POLITY_FALL: '势力凋亡',
+        FIGURE_RISE: '人物崛起',
+        FIGURE_FALL: '人物颓败',
+    };
+
+    function renderEraFigures(figures) {
+        if (!Array.isArray(figures) || figures.length === 0) {
+            return '本纪元暂无关键人物记录';
+        }
+        return figures
+            .map((f) => `[${EVENT_LABELS[f.eventType] || f.eventType}] ${f.title} ${f.name}`)
+            .join('\n');
+    }
+
     function hexToRgb(hex) {
         const v = parseInt(hex.slice(1), 16);
         return [(v >> 16) & 255, (v >> 8) & 255, v & 255];

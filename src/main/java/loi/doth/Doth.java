@@ -42,7 +42,7 @@ public class Doth implements ModInitializer {
                 PolityGenConfig.SPEC,
                 FigureGenConfig.SPEC,
                 DungeonGenConfig.SPEC,
-                EconomyGenConfig.SPEC,
+                EvolutionConfig.SPEC,
                 WorldSpaceConfig.SPEC
         );
 

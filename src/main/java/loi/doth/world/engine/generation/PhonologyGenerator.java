@@ -1,7 +1,5 @@
 package loi.doth.world.engine.generation;
 
-import loi.doth.world.engine.SeedUtils;
-
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;

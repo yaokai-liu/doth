@@ -1,6 +1,6 @@
-package loi.doth.world.engine;
+package loi.doth.world.engine.generation;
 
-import loi.doth.world.engine.generation.config.EconomyGenConfig;
+import loi.doth.world.engine.generation.config.EvolutionConfig;
 import loi.doth.world.engine.generation.PhonologyGenerator.BiomeStyle;
 
 import java.util.ArrayList;
@@ -139,9 +139,9 @@ public final class ChunkFieldSampler {
             double chunkX,
             double chunkZ,
             String ownerPolityId,
-            EconomyGenConfig ecoCfg
+            EvolutionConfig ecoCfg
     ) {
-        EconomyGenConfig.DepositSettings d = ecoCfg.deposits;
+        EvolutionConfig.DepositSettings d = ecoCfg.deposits;
         long depSeed = SeedUtils.mix64(worldSeed ^ siteSeed ^ 0x243F6A8885A308D3L);
         double richness = sampleResourceRichness(
                 worldSeed,

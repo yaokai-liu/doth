@@ -1,4 +1,4 @@
-package loi.doth.world.engine;
+package loi.doth.world.engine.generation;
 
 public final class SeedUtils {
     private static final long GEO_SALT     = 0x9E3779B97F4A7C15L;

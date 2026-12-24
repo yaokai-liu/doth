@@ -1,4 +1,4 @@
-package loi.doth.world.sim;
+package loi.doth.world.simulate;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -51,7 +51,7 @@ public final class HistoryVisualizerServer {
                 PolityGenConfig.SPEC,
                 FigureGenConfig.SPEC,
                 DungeonGenConfig.SPEC,
-                EconomyGenConfig.SPEC,
+                EvolutionConfig.SPEC,
                 WorldSpaceConfig.SPEC
         );
         List<HistoryConfigManager.ValidationResult> failures = HistoryConfigManager.validateAllFailures();
@@ -66,7 +66,8 @@ public final class HistoryVisualizerServer {
         server.createContext("/", HistoryVisualizerServer::handleIndex);
         server.createContext("/api/chunks", HistoryVisualizerServer::handleChunks);
         server.createContext("/api/world", HistoryVisualizerServer::handleWorld);
-        server.setExecutor(null);
+        int workers = Math.max(2, Runtime.getRuntime().availableProcessors());
+        server.setExecutor(java.util.concurrent.Executors.newFixedThreadPool(workers));
         server.start();
 
         LOGGER.info("DOTH History Visualizer running at http://{}:{}", host, port);
@@ -87,12 +88,28 @@ public final class HistoryVisualizerServer {
         int step = Math.clamp(parseLong(p.get("step"), 1), 1, 8);
         int maxEra = Math.max(0, PolityGenConfig.loadStrict().eras - 1);
         int era = Math.clamp(parseLong(p.get("era"), 0), 0, maxEra);
+        boolean refresh = "1".equals(p.get("refresh")) || "true".equalsIgnoreCase(p.get("refresh"));
 
-
-        byte[] body = ChunkFieldRenderer
-                .renderChunkWindowJson(worldSeed, ox, oz, size, step, era)
-                .getBytes(StandardCharsets.UTF_8);
-        sendJsonOrHtml(exchange, 200, "application/json; charset=utf-8", body);
+        try {
+            if (refresh) {
+                WORLD_CACHE.remove(worldSeed);
+            }
+            WorldGenerationResult world = WORLD_CACHE.computeIfAbsent(
+                    worldSeed,
+                    WorldGenerator::generateWorldHistoryWithSpace
+            );
+            byte[] body = ChunkFieldRenderer
+                    .renderChunkWindowJson(world, ox, oz, size, step, era)
+                    .getBytes(StandardCharsets.UTF_8);
+            sendJsonOrHtml(exchange, 200, "application/json; charset=utf-8", body);
+        } catch (RuntimeException e) {
+            LOGGER.error("Failed to render chunks for seed={} era={}", worldSeed, era, e);
+            String errorJson = GSON.toJson(Map.of(
+                    "error", e.getClass().getSimpleName(),
+                    "message", e.getMessage() == null ? "" : e.getMessage()
+            ));
+            sendJsonOrHtml(exchange, 500, "application/json; charset=utf-8", errorJson.getBytes(StandardCharsets.UTF_8));
+        }
     }
 
     private static void handleWorld(HttpExchange exchange) throws IOException {
