@@ -1,5 +1,12 @@
 {
   "modmenu.nameTranslation.doth": "Dust Of The History",
   "modmenu.descriptionTranslation.doth": "Be the one changes the history, or the one changed by history?",
-  "modmenu.summaryTranslation.doth": "Add weathered hourglasses, dust-sealed scrolls, and archaeological exploration mechanics to Minecraft."
+  "modmenu.summaryTranslation.doth": "Add weathered hourglasses, dust-sealed scrolls, and archaeological exploration mechanics to Minecraft.",
+  "doth.config.error.title": "Dust Of The History configure file broken",
+  "doth.config.error.path": "Configure Path：%s",
+  "doth.config.error.reason": "Error：%s",
+  "doth.config.error.download": "Please download from source repository：%s",
+  "doth.config.error.button.copy_url": "Copy URL",
+  "doth.config.error.button.copy_dir": "Copy Path",
+  "doth.config.error.button.copied": "Copied"
 }

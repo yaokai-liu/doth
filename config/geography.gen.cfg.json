@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "regionCount": 10,
+  "minResources": 1,
+  "maxResources": 4,
+  "minFeatures": 1,
+  "maxFeatures": 1,
+  "defaultResources": [
+    "Iron", "Coal", "Copper", "Gold", "Timber",
+    "Stone", "Water", "Salt", "Sulfur", "Mana-Crystals"
+  ],
+  "defaultFeatures": [
+    "Coastline", "River Valley", "Mountain Pass", "Basin",
+    "Plateau", "Cavern System", "Hot Springs", "Dense Canopy"
+  ],
+  "biomes": [
+    { "id": "Tundra", "weight": 10 },
+    { "id": "Taiga", "weight": 10 },
+    { "id": "Forest", "weight": 12 },
+    { "id": "Plains", "weight": 12 },
+    { "id": "Desert", "weight": 10 },
+    { "id": "Swamp", "weight": 8 },
+    { "id": "Ocean", "weight": 8 },
+    { "id": "Mountains", "weight": 10 },
+    {
+      "id": "Aether-Spire",
+      "weight": 6,
+      "replaceDefaults": true,
+      "resources": ["Mana-Crystals", "Star-Iron", "Aether-Dew"],
+      "features": ["Floating Archipelago", "Sky-Rift", "Crystal Bridge"]
+    }
+  ]
+}

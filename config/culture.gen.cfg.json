@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "defaultPhonologyStyle": "NEUTRAL",
+  "biomePhonologyStyles": {
+    "Tundra": "ICE_CAVE",
+    "Desert": "DESERT",
+    "Ocean": "MARITIME",
+    "Swamp": "MARITIME"
+  },
+  "biomeKeywordRules": [
+    { "keyword": "Ice", "style": "ICE_CAVE" },
+    { "keyword": "Tundra", "style": "ICE_CAVE" },
+    { "keyword": "Desert", "style": "DESERT" },
+    { "keyword": "Ocean", "style": "MARITIME" },
+    { "keyword": "Swamp", "style": "MARITIME" }
+  ],
+  "countryNameSyllables": 3,
+  "minRootSyllables": 2,
+  "maxRootSyllables": 3,
+  "architectureStyles": [
+    "Stepped Platforms",
+    "Archways",
+    "Sun-Spires",
+    "Ice-Vaults",
+    "Sand-Dunes",
+    "Sunken Wells",
+    "Floating Towers"
+  ],
+  "defaultDeities": [
+    "The Great Spirit",
+    "The Void"
+  ]
+}

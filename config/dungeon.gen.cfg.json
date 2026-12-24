@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "eras": 5,
+  "minDungeons": 1,
+  "maxDungeons": 3,
+  "ancientEraCutoff": 2,
+  "ancientOwnerChance": 0.3,
+  "dungeonTypes": [
+    "Ancient Tomb",
+    "Forgotten Temple",
+    "Ruined Fortress",
+    "Sunken Citadel",
+    "Crystal Cave"
+  ],
+  "difficulties": [
+    "Easy",
+    "Medium",
+    "Hard",
+    "Expert"
+  ]
+}

@@ -8,8 +8,8 @@
 		"Yiko Loi"
 	],
 	"contact": {
-		"homepage": "https://fabricmc.net/",
-		"sources": "https://github.com/FabricMC/fabric-example-mod"
+		"homepage": "https://github.com/yaokai-liu/doth",
+		"sources": "https://github.com/yaokai-liu/doth"
 	},
 	"license": "AGPL-3.0",
 	"icon": {

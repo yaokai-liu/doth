@@ -1,5 +1,12 @@
 {
   "modmenu.nameTranslation.doth": "历史的尘埃",
   "modmenu.descriptionTranslation.doth": "改变历史，还是被历史改变？",
-  "modmenu.summaryTranslation.doth": "为《我的世界》添加风化沙漏、尘封卷轴与考古探索机制。"
+  "modmenu.summaryTranslation.doth": "为《我的世界》添加风化沙漏、尘封卷轴与考古探索机制。",
+  "doth.config.error.title": "Dust Of The History 配置文件缺失或已损坏",
+  "doth.config.error.path": "配置文件路径：%s",
+  "doth.config.error.reason": "错误原因：%s",
+  "doth.config.error.download": "请从源代码仓库下载默认配置：%s",
+  "doth.config.error.button.copy_url": "复制下载链接",
+  "doth.config.error.button.copy_dir": "复制 config 路径",
+  "doth.config.error.button.copied": "已复制"
 }

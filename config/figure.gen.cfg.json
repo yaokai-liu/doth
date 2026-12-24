@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "minFigures": 3,
+  "maxFigures": 5,
+  "nameSyllables": 2,
+  "titleSyllables": 2,
+  "maxBirthEraExclusive": 5,
+  "minLifespanEras": 1,
+  "maxLifespanEras": 4,
+  "personalities": [
+    "Brave",
+    "Cunning",
+    "Stoic",
+    "Mad",
+    "Wise",
+    "Merciless",
+    "Kind"
+  ],
+  "fates": [
+    "Died in Battle",
+    "Vanished",
+    "Exiled",
+    "Ascended",
+    "Forgotten",
+    "Assassinated"
+  ]
+}

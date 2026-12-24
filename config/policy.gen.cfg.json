@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "eras": 5,
+  "minInitialRegions": 1,
+  "maxInitialRegions": 2,
+  "collapseChance": 0.1,
+  "expansionChance": 0.2,
+  "migrationChance": 0.1,
+  "fallbackBiomeType": "NEUTRAL",
+  "defaultSubsistence": "Agrarian",
+  "biomeSubsistence": {
+    "Tundra": "Ice-Harvesters",
+    "Desert": "Desert-Trade",
+    "Ocean": "Maritime",
+    "Swamp": "Maritime",
+    "Mountains": "Deep-Miners"
+  },
+  "biomeKeywordRules": [
+    { "keyword": "Ice", "subsistence": "Ice-Harvesters" },
+    { "keyword": "Tundra", "subsistence": "Ice-Harvesters" },
+    { "keyword": "Desert", "subsistence": "Desert-Trade" },
+    { "keyword": "Ocean", "subsistence": "Maritime" },
+    { "keyword": "Swamp", "subsistence": "Maritime" },
+    { "keyword": "Mountain", "subsistence": "Deep-Miners" }
+  ]
+}

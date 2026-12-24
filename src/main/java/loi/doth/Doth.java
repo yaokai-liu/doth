@@ -2,10 +2,18 @@ package loi.doth;
 
 import net.fabricmc.api.ModInitializer;
 
+import loi.doth.history.engine.generation.config.*;
+import loi.doth.history.engine.generation.config.HistoryConfigManager.ValidationResult;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerLoginConnectionEvents;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.resources.Identifier;
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.Component;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import java.util.List;
 
 public class Doth implements ModInitializer {
 	public static final String MOD_ID = "doth";
@@ -21,8 +29,55 @@ public class Doth implements ModInitializer {
 		// However, some things (like resources) may still be uninitialized.
 		// Proceed with mild caution.
 
-		LOGGER.info("Hello {}!", MOD_ID);
+        FabricLoader loader = FabricLoader.getInstance();
+        String sources = loader.getModContainer(MOD_ID)
+                .flatMap(container -> container.getMetadata().getContact().get("sources"))
+                .orElseThrow(() -> new IllegalStateException("Missing 'contact.sources' in fabric.mod.json"));
+
+        HistoryConfigManager.configure(loader.getConfigDir(), sources);
+
+        // 触发静态注册，确保 validateAllFailures() 覆盖全部 4 份配置
+        var unused = List.of(
+                GeographyGenConfig.SPEC,
+                CultureGenConfig.SPEC,
+                PolityGenConfig.SPEC,
+                DungeonGenConfig.SPEC
+        );
+
+        ServerLoginConnectionEvents.QUERY_START.register((handler, server, sender, synchronizer) -> {
+            List<ValidationResult> failures = HistoryConfigManager.validateAllFailures();
+            if (!failures.isEmpty()) {
+                handler.disconnect(buildDisconnectText(failures));
+            }
+        });
+
+        ServerLifecycleEvents.SERVER_STARTING.register(server -> {
+            List<ValidationResult> failures = HistoryConfigManager.validateAllFailures();
+            if (!failures.isEmpty()) {
+                for (ValidationResult failure : failures) {
+                    LOGGER.error("Invalid history config:\n{}", failure.toPlainMessage());
+                }
+                if (server.isDedicatedServer()) {
+                    server.halt(false);
+                }
+            }
+        });
 	}
+
+    private static Component buildDisconnectText(List<ValidationResult> results) {
+        ValidationResult result = results.getFirst();
+        return Component.translatable("doth.config.error.title")
+                .withStyle(ChatFormatting.RED, ChatFormatting.BOLD)
+                .append("\n\n")
+                .append(Component.translatable("doth.config.error.path", result.configPath().toString())
+                        .withStyle(ChatFormatting.GRAY))
+                .append("\n")
+                .append(Component.translatable("doth.config.error.reason", result.detail())
+                        .withStyle(ChatFormatting.YELLOW))
+                .append("\n\n")
+                .append(Component.translatable("doth.config.error.download", result.downloadUrl())
+                        .withStyle(ChatFormatting.AQUA));
+    }
 
 	public static Identifier id(String path) {
 		return Identifier.fromNamespaceAndPath(MOD_ID, path);
