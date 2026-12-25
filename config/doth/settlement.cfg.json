@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "biomeWeight": 0.65,
+  "richnessWeight": 0.35,
+  "diversityBonusWeight": 0.25,
+  "diversityFullKinds": 4,
+  "minWaterElevMilli": -20,
+  "idealMaxElevMilli": 180,
+  "highElevFalloffSpan": 420.0,
+  "minHighElevFactor": 0.20,
+  "slopePenaltyScale": 90.0,
+  "maxSlopePenalty": 0.55,
+  "roundOneJitter": 0.04,
+  "minManhattanChunks": 32,
+  "biomeSuitability": {
+    "PLAINS": 0.92,
+    "FOREST": 0.80,
+    "COAST": 0.78,
+    "STEPPE": 0.72,
+    "TAIGA": 0.58,
+    "MOUNTAINS": 0.52,
+    "DESERT": 0.48,
+    "ICE_CAVES": 0.44,
+    "VOLCANIC": 0.38,
+    "TUNDRA": 0.34,
+    "OCEAN": 0.0
+  }
+}

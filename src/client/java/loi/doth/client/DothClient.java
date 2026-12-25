@@ -9,7 +9,6 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
 import net.minecraft.network.chat.Component;
-import loi.doth.network.SyncWorldSpacePayload;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 
@@ -28,15 +27,6 @@ public class DothClient implements ClientModInitializer {
                 }
             }
         });
-        ClientPlayNetworking.registerGlobalReceiver(SyncWorldSpacePayload.TYPE, (payload, context) -> {
-            var snapshot = payload.snapshot();
-            Runnable apply = () -> ClientWorldSpaceCache.update(snapshot);
-            scheduleOnClient(context.client(), apply);
-        });
-
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) ->
-                ClientWorldSpaceCache.clear()
-        );
 	}
 
     @SuppressWarnings("resources")

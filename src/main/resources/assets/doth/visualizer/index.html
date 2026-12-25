@@ -3,9 +3,9 @@
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>DOTH 1px=1Chunk Visualizer</title>
+    <title>DOTH World Visualizer</title>
     <style>
-        :root { color-scheme: dark; --bg: #0c0f14; --bar: #151a22; --panel: rgba(21, 26, 34, 0.88); --line: #2b3342; --fg: #e7ecf3; --muted: #98a4b8; --accent: #7cc4fa; }
+        :root { color-scheme: dark; --bg: #0c0f14; --bar: #151a22; --panel: rgba(21, 26, 34, 0.90); --line: #2b3342; --fg: #e7ecf3; --muted: #98a4b8; --accent: #7cc4fa; }
         * { box-sizing: border-box; }
         html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: var(--bg); color: var(--fg); font-family: system-ui, -apple-system, sans-serif; }
         body { display: flex; flex-direction: column; }
@@ -17,6 +17,10 @@
         .viewport { position: relative; flex: 1 1 auto; width: 100%; overflow: hidden; background: var(--bg); user-select: none; cursor: grab; }
         .viewport.dragging { cursor: grabbing; }
         .viewport canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+        .side { position: absolute; top: 12px; right: 12px; width: 340px; max-height: calc(100% - 88px); overflow-y: auto; z-index: 6; display: none; line-height: 1.45; }
+        .side.open { display: block; }
+        .side h4 { margin: 8px 0 4px; font-size: 12px; color: var(--accent); }
+        .side ul { margin: 0; padding-left: 16px; font-size: 12px; color: var(--fg); }
         .hud { position: absolute; left: 12px; right: 12px; bottom: 12px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 10px; pointer-events: none; z-index: 5; }
         .overlay { pointer-events: auto; background: var(--panel); backdrop-filter: blur(6px); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; max-width: 100%; }
         .legend { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -29,22 +33,22 @@
     <strong>DOTH</strong>
     <label class="muted">Seed <input id="seed" type="number" value="123456789" style="width:120px" /></label>
     <button id="rand">随机</button>
-    <button class="layer active" data-layer="polity">Polity 疆域</button>
-    <button class="layer" data-layer="culture">文化分布</button>
-    <button class="layer" data-layer="biome">群系底图</button>
-    <label class="muted">纪元 E<span id="eraVal">0</span> <input id="era" type="range" min="0" max="99" value="0" style="width:120px" /></label>
-    <label class="muted"><input id="showBorders" type="checkbox" checked /> 边界线</label>
-    <label class="muted"><input id="showContours" type="checkbox" checked /> 高度地形</label>
-    <label class="muted"><input id="showRoads" type="checkbox" checked /> 道路</label>
-    <label class="muted"><input id="showSites" type="checkbox" checked /> 聚落与遗迹</label>
-    <label class="muted"><input id="showGrid" type="checkbox" checked /> 区块网格</label>
+    <label class="muted">演化 <span id="eraVal">第 0 轮 · 0 年</span> <input id="era" type="range" min="0" max="499" value="0" style="width:140px" /></label>
+    <label class="muted"><input id="showBiome" type="checkbox" /> 群系地图</label>
+    <label class="muted"><input id="showSettlementRanges" type="checkbox" /> 势力范围</label>
+    <label class="muted"><input id="showCulture" type="checkbox" /> 文化分布</label>
+    <label class="muted"><input id="showBorders" type="checkbox" /> 边界线</label>
+    <label class="muted"><input id="showRoads" type="checkbox" /> 道路</label>
+    <label class="muted"><input id="showSites" type="checkbox" /> 聚落与遗迹</label>
+    <label class="muted"><input id="showGrid" type="checkbox" /> 区块网格</label>
+    <button id="toggleChronicle">编年史</button>
     <button id="resetView">回到原点</button>
     <span id="zoomLabel" class="muted">3.00px/Chunk</span>
 </header>
-
 <main class="viewport" id="viewport">
     <canvas id="mapCanvas"></canvas>
     <canvas id="gridCanvas"></canvas>
+    <aside id="chroniclePanel" class="overlay side">正在等待加载...</aside>
     <div class="hud">
         <div id="hoverInfo" class="overlay muted">正在加载无限瓦片...</div>
         <div id="legend" class="overlay legend"></div>

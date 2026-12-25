@@ -1,359 +1,174 @@
 package loi.doth.world.engine.generation;
 
-import loi.doth.config.EvolutionConfig;
-import loi.doth.world.data.Geography.TerrainParams;
-import loi.doth.world.data.Road.*;
-import loi.doth.world.data.Settlement.SettlementLifecycle;
-import loi.doth.world.data.Settlement.SettlementPoint;
-import loi.doth.world.engine.generation.ChunkFieldSampler.BiomeBand;
-import loi.doth.world.engine.generation.ChunkFieldSampler.BiomeSampler;
+import loi.doth.config.WorldScaleConstants;
+import loi.doth.world.data.Terrain.AreaField;
+import loi.doth.world.data.Terrain.BiomeBand;
+import loi.doth.world.data.Evolution.RoadSegment;
+import loi.doth.world.data.Evolution.RoadPoint;
+import loi.doth.world.data.Evolution.RoadNode;
 
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.PriorityQueue;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.*;
 
 public final class RoadEvolutionEngine {
 
-    private static final int MAX_ROADS_PER_SITE = 3;
-    private static final int CHECKPOINT_INTERVAL = 20;
-    private static final double ALT_ROUTE_PENALTY = 2.6;
-    private static final double SCARCITY_WEIGHT_PER_KIND = 0.75;
-    private static final double SCARCITY_SPAN_MULTIPLIER = 1.8;
-    private static final double SCARCITY_VOLUME_BONUS = 0.12;
-    public static final boolean DEFAULT_ENABLE_ALT_ROUTES = false;
-    private static final ConcurrentHashMap<String, List<RoadSegment>> LAZY_ERA_ROADS = new ConcurrentHashMap<>();
-    private static final double GRAFT_MAX_DIST_CHUNKS = 10.0;
-    private static final double GRAFT_PARALLEL_COS = 0.75; // 约 <= 41° 视为平行同向/反向
+    public static final int MAX_ROADS_PER_SITE = 3;
+    public static final int DEFAULT_GRID_STEP_CHUNKS = 4;
+    public static final int DEFAULT_SEARCH_PAD_CELLS = 10;
+    public static final double DEFAULT_MAX_SPAN_CHUNKS = 220.0;
+    public static final double SCARCITY_SPAN_MULTIPLIER = 1.8;
+    public static final double SCARCITY_WEIGHT_PER_KIND = 0.75;
+    public static final double SCARCITY_VOLUME_BONUS = 0.12;
+    public static final double CORRIDOR_CHUNKS = 28.0;
+    public static final double MAX_MIGRATION_BONUS = 0.24;
+    public static final double CROSS_POLITY_ATTITUDE_BONUS = 0.18;
+
     private static final double EXISTING_ROAD_COST_FACTOR = 0.18;
-    private static final double OBSOLETE_DIAMETER_MARGIN = 0.96;
+    private static final double GRAFT_MAX_DIST_CHUNKS = 10.0;
+    private static final double GRAFT_PARALLEL_COS = 0.75;
+    private static final int MAX_CACHED_ROAD_SETS = 64;
+
+    private static final Map<String, List<RoadSegment>> ROAD_CACHE =
+            Collections.synchronizedMap(
+                    new LinkedHashMap<>(32, 0.75f, true) {
+                        @Override
+                        protected boolean removeEldestEntry(Map.Entry<String, List<RoadSegment>> eldest) {
+                            return size() > MAX_CACHED_ROAD_SETS;
+                        }
+                    }
+            );
 
     private RoadEvolutionEngine() {
     }
 
-    /** 在初始据点上构建 Era 0 基础路网，供聚落迁徙与贸易分配查询 */
-    public static List<RoadSegment> buildBaseRoadNetwork(
-            long worldSeed,
-            BiomeSampler sampler,
-            List<SettlementPoint> points,
-            EvolutionConfig ecoCfg
-    ) {
-        return buildBaseRoadNetwork(
-                worldSeed,
-                sampler,
-                points,
-                ecoCfg,
-                ResourceCatalog.defaults(),
-                DEFAULT_ENABLE_ALT_ROUTES
-        );
+    public static void clearCache() {
+        ROAD_CACHE.clear();
     }
 
-    public static List<RoadSegment> buildBaseRoadNetwork(
+    /** 按当前文明步（10 年/轮）与存活节点集合懒构建或复用路网 */
+    public static List<RoadSegment> getOrBuildRoadsAtStep(
             long worldSeed,
-            BiomeSampler sampler,
-            List<SettlementPoint> points,
-            EvolutionConfig ecoCfg,
-            boolean enableAltRoutes
+            long geoSeed,
+            double geoTime,
+            int civStep,
+            List<RoadNode> activeNodes
     ) {
-        return buildBaseRoadNetwork(
-                worldSeed,
-                sampler,
-                points,
-                ecoCfg,
-                ResourceCatalog.defaults(),
-                enableAltRoutes
-        );
-    }
-
-    public static List<RoadSegment> buildBaseRoadNetwork(
-            long worldSeed,
-            BiomeSampler sampler,
-            List<SettlementPoint> points,
-            EvolutionConfig ecoCfg,
-            ResourceCatalog resourceCatalog,
-            boolean enableAltRoutes
-    ) {
-        if (ecoCfg == null || ecoCfg.roads == null || points == null || points.size() < 2) {
+        if (activeNodes == null || activeNodes.size() < 2) {
             return List.of();
         }
-        ResourceCatalog catalog = resourceCatalog != null ? resourceCatalog : ResourceCatalog.defaults();
-        List<SettlementLifecycle> seeds = new ArrayList<>(points.size());
-        for (SettlementPoint sp : points) {
-            seeds.add(new SettlementLifecycle(sp, 0, 0, -1, List.of()));
+        // 地形以 1e-4/轮极慢演化，每 100 轮（1000 年 = 0.01 创世轮）刷新一次地形桶
+        long terrainBucket = Math.round(geoTime * 100.0);
+        StringBuilder sig = new StringBuilder(activeNodes.size() * 20 + 48);
+        sig.append(worldSeed).append('|').append(terrainBucket).append('|');
+        List<RoadNode> ordered = new ArrayList<>(activeNodes);
+        ordered.sort(Comparator.comparing(RoadNode::settlementId));
+        for (RoadNode node : ordered) {
+            sig.append(node.settlementId()).append(':').append(node.polityId()).append(',');
         }
-        return buildRoadsForEra(worldSeed, sampler, seeds, 0, ecoCfg, catalog, enableAltRoutes);
-    }
-
-    /** 按全纪元轴并行构建道路网；同一地质检查点桶且存活据点不变时直接复用结果 */
-    public static Map<Integer, List<RoadSegment>> buildRoadsByEra(
-            long worldSeed,
-            BiomeSampler sampler,
-            List<SettlementLifecycle> lifecycles,
-            int eraCount,
-            EvolutionConfig ecoCfg
-    ) {
-        return buildRoadsByEra(
-                worldSeed,
-                sampler,
-                lifecycles,
-                eraCount,
-                ecoCfg,
-                ResourceCatalog.defaults(),
-                DEFAULT_ENABLE_ALT_ROUTES
+        String cacheKey = sig.toString();
+        return ROAD_CACHE.computeIfAbsent(
+                cacheKey,
+                k -> buildNetwork(worldSeed, geoSeed, geoTime, civStep, ordered)
         );
     }
 
-    public static Map<Integer, List<RoadSegment>> buildRoadsByEra(
-            long worldSeed,
-            BiomeSampler sampler,
-            List<SettlementLifecycle> lifecycles,
-            int eraCount,
-            EvolutionConfig ecoCfg,
-            boolean enableAltRoutes
-    ) {
-        return buildRoadsByEra(
-                worldSeed,
-                sampler,
-                lifecycles,
-                eraCount,
-                ecoCfg,
-                ResourceCatalog.defaults(),
-                enableAltRoutes
-        );
-    }
-
-    public static Map<Integer, List<RoadSegment>> buildRoadsByEra(
-            long worldSeed,
-            BiomeSampler sampler,
-            List<SettlementLifecycle> lifecycles,
-            int eraCount,
-            EvolutionConfig ecoCfg,
-            ResourceCatalog resourceCatalog,
-            boolean enableAltRoutes
-    ) {
-        int safeEras = Math.max(1, eraCount);
-        ResourceCatalog catalog = resourceCatalog != null ? resourceCatalog : ResourceCatalog.defaults();
-        Map<String, Integer> uniqueEraBySig = new LinkedHashMap<>();
-        List<String> sigByEra = new ArrayList<>(safeEras);
-
-        TerrainParams tp = TerrainSimulator.activeParams();
-        int preTicks = tp.prehistoryTicks();
-        int ticksPerEra = tp.geoTicksPerEra();
-        int checkpointInterval = tp.checkpointInterval();
-
-        for (int e = 0; e < safeEras; e++) {
-            int geoBucket = (preTicks + e * ticksPerEra) / checkpointInterval;
-            StringBuilder sig = new StringBuilder(128);
-            sig.append(geoBucket).append('|');
-            for (SettlementLifecycle life : lifecycles) {
-                if (life.isActiveAt(e)) {
-                    sig.append(life.point().settlementId()).append(',');
-                }
-            }
-            String curSig = sig.toString();
-            sigByEra.add(curSig);
-            uniqueEraBySig.putIfAbsent(curSig, e);
-        }
-
-        Map<String, List<RoadSegment>> computed = new ConcurrentHashMap<>();
-        uniqueEraBySig.entrySet().parallelStream().forEach(entry -> computed.put(
-                entry.getKey(),
-                buildRoadsForEra(
-                        worldSeed,
-                        sampler,
-                        lifecycles,
-                        entry.getValue(),
-                        ecoCfg,
-                        catalog,
-                        enableAltRoutes
-                )
-        ));
-
-        Map<Integer, List<RoadSegment>> roadsByEra = new HashMap<>(safeEras);
-        for (int e = 0; e < safeEras; e++) {
-            roadsByEra.put(e, computed.getOrDefault(sigByEra.get(e), List.of()));
-        }
-        return roadsByEra;
-    }
-
-    public static List<RoadSegment> getOrBuildRoadsAtEra(
-            long worldSeed,
-            BiomeSampler sampler,
-            List<SettlementLifecycle> lifecycles,
-            int era,
-            EvolutionConfig ecoCfg
-    ) {
-        TerrainParams tp = TerrainSimulator.activeParams();
-        int geoBucket = (tp.prehistoryTicks() + Math.max(0, era) * tp.geoTicksPerEra())
-                / tp.checkpointInterval();
-        StringBuilder sig = new StringBuilder(160);
-        sig.append(worldSeed).append('|').append(geoBucket).append('|');
-        for (SettlementLifecycle life : lifecycles) {
-            if (life.isActiveAt(era)) {
-                sig.append(life.point().settlementId()).append(',');
-            }
-        }
-        String key = sig.toString();
-        return LAZY_ERA_ROADS.computeIfAbsent(
-                key,
-                k -> buildRoadsForEra(
-                        worldSeed,
-                        sampler,
-                        lifecycles,
-                        era,
-                        ecoCfg,
-                        ResourceCatalog.defaults(),
-                        DEFAULT_ENABLE_ALT_ROUTES
-                )
-        );
-    }
-
-    /** 计算候选前哨点靠近现有道路网带来的迁徙概率加成 */
+    /** 靠近现有道路网给迁徙候选点带来的概率加成 */
     public static double computeRoadMigrationBonus(
-            BiomeSampler sampler,
-            double targetX,
-            double targetZ,
-            int era,
-            List<RoadSegment> roads,
-            EvolutionConfig.RoadSettings roadCfg
+            double targetChunkX,
+            double targetChunkZ,
+            int civStep,
+            List<RoadSegment> roads
     ) {
-        if (roads == null || roads.isEmpty() || roadCfg == null) {
+        if (roads == null || roads.isEmpty()) {
             return 0.0;
         }
-        BiomeBand targetBiome = sampler.sampleChunkAtEra(
-                (int) Math.floor(targetX),
-                (int) Math.floor(targetZ),
-                era
-        );
-        if (containsBiomeName(roadCfg.noMigrationBonusBiomes, targetBiome)) {
-            return 0.0;
-        }
-
         double nearest = Double.MAX_VALUE;
         for (RoadSegment r : roads) {
-            if (r.builtEra() > era || r.waypoints().size() < 2) {
+            if (r.builtStep() > civStep || r.waypoints().size() < 2) {
                 continue;
             }
             List<RoadPoint> pts = r.waypoints();
             for (int i = 0; i < pts.size() - 1; i++) {
                 RoadPoint a = pts.get(i);
                 RoadPoint b = pts.get(i + 1);
-                double d = pointToSegmentDistance(targetX, targetZ, a.x(), a.z(), b.x(), b.z());
+                double d = pointToSegmentDistance(
+                        targetChunkX, targetChunkZ, a.chunkX(), a.chunkZ(), b.chunkX(), b.chunkZ()
+                );
                 if (d < nearest) {
                     nearest = d;
                 }
             }
         }
-        if (nearest >= roadCfg.corridorChunks) {
+        if (nearest >= CORRIDOR_CHUNKS) {
             return 0.0;
         }
-        double proximity = 1.0 - (nearest / roadCfg.corridorChunks);
-        return proximity * roadCfg.maxMigrationBonus;
+        return (1.0 - nearest / CORRIDOR_CHUNKS) * MAX_MIGRATION_BONUS;
     }
 
-    /** 判断两个不同政权在指定纪元是否已修通跨国商路 */
+    /** 判断两个政权在指定演化轮是否已修通跨政权道路 */
     public static boolean hasCrossPolityRoad(
             String polityA,
             String polityB,
-            int era,
+            int civStep,
             List<RoadSegment> roads
     ) {
         if (polityA == null || polityB == null || polityA.equals(polityB) || roads == null) {
             return false;
         }
         for (RoadSegment r : roads) {
-            if (!r.crossPolity() || r.builtEra() > era) {
+            if (!r.crossPolity() || r.builtStep() > civStep) {
                 continue;
             }
-            boolean matchForward = polityA.equals(r.fromPolityId()) && polityB.equals(r.toPolityId());
-            boolean matchReverse = polityA.equals(r.toPolityId()) && polityB.equals(r.fromPolityId());
-            if (matchForward || matchReverse) {
+            boolean forward = polityA.equals(r.fromPolityId()) && polityB.equals(r.toPolityId());
+            boolean reverse = polityA.equals(r.toPolityId()) && polityB.equals(r.fromPolityId());
+            if (forward || reverse) {
                 return true;
             }
         }
         return false;
     }
 
-    private static List<RoadSegment> buildRoadsForEra(
+    private static List<RoadSegment> buildNetwork(
             long worldSeed,
-            BiomeSampler sampler,
-            List<SettlementLifecycle> lifecycles,
-            int era,
-            EvolutionConfig ecoCfg,
-            ResourceCatalog catalog,
-            boolean enableAltRoutes
+            long geoSeed,
+            double geoTime,
+            int civStep,
+            List<RoadNode> active
     ) {
-        EvolutionConfig.RoadSettings roadCfg = ecoCfg.roads;
-        if (roadCfg == null || lifecycles == null || lifecycles.size() < 2) {
-            return List.of();
-        }
-        List<SettlementLifecycle> active = new ArrayList<>();
-        for (SettlementLifecycle life : lifecycles) {
-            if (life.isActiveAt(era)) {
-                active.add(life);
-            }
-        }
-        if (active.size() < 2) {
-            return List.of();
-        }
-
-        long geoSeed = SeedUtils.getGeoSeed(worldSeed);
-        long[] siteMask = new long[active.size()];
         Map<String, Long> polityMask = new HashMap<>();
-        for (int i = 0; i < active.size(); i++) {
-            SettlementPoint sp = active.get(i).point();
-            long mask = ChunkFieldSampler.sampleLocalResourceMask(
-                    geoSeed,
-                    sampler,
-                    (int) Math.floor(sp.chunkX()),
-                    (int) Math.floor(sp.chunkZ()),
-                    era,
-                    catalog
-            );
-            siteMask[i] = mask;
-            polityMask.merge(sp.polityId(), mask, (m1, m2) -> m1 | m2);
+        for (RoadNode node : active) {
+            polityMask.merge(node.polityId(), node.resourceMask(), (a, b) -> a | b);
         }
 
-        double[] biomeLut = buildBiomeCostLut(roadCfg);
-        double maxSpan = roadCfg.maxSpanChunks;
-        double maxSpanSq = maxSpan * maxSpan;
-        double tradeMaxSpan = maxSpan * SCARCITY_SPAN_MULTIPLIER;
-        double tradeMaxSpanSq = tradeMaxSpan * tradeMaxSpan;
-        Map<String, RoadSegment> byKey = new LinkedHashMap<>();
+        double maxSpanSq = DEFAULT_MAX_SPAN_CHUNKS * DEFAULT_MAX_SPAN_CHUNKS;
+        double tradeSpan = DEFAULT_MAX_SPAN_CHUNKS * SCARCITY_SPAN_MULTIPLIER;
+        double tradeSpanSq = tradeSpan * tradeSpan;
+        Map<String, RoadSegment> byPair = new LinkedHashMap<>();
 
         for (int i = 0; i < active.size(); i++) {
-            SettlementLifecycle a = active.get(i);
-            SettlementPoint pa = a.point();
-            long ownPolityResources = polityMask.getOrDefault(pa.polityId(), siteMask[i]);
+            RoadNode a = active.get(i);
+            long maskA = polityMask.getOrDefault(a.polityId(), a.resourceMask());
 
             List<double[]> candidates = new ArrayList<>();
             for (int j = 0; j < active.size(); j++) {
                 if (i == j) {
                     continue;
                 }
-                SettlementPoint pb = active.get(j).point();
-                double dx = pb.chunkX() - pa.chunkX();
-                double dz = pb.chunkZ() - pa.chunkZ();
+                RoadNode b = active.get(j);
+                double dx = b.chunkX() - a.chunkX();
+                double dz = b.chunkZ() - a.chunkZ();
                 double dSq = dx * dx + dz * dz;
-                if (dSq < 16.0 || dSq > tradeMaxSpanSq) {
+                if (dSq < 16.0 || dSq > tradeSpanSq) {
                     continue;
                 }
-                long targetPolityResources = polityMask.getOrDefault(pb.polityId(), siteMask[j]);
-                int missingFromA = Long.bitCount((~ownPolityResources) & siteMask[j]);
-                int missingFromB = Long.bitCount((~targetPolityResources) & siteMask[i]);
-                int mutualMissing = missingFromA + missingFromB;
-                if (mutualMissing == 0 && dSq > maxSpanSq) {
+                long maskB = polityMask.getOrDefault(b.polityId(), b.resourceMask());
+                int missingFromA = Long.bitCount((~maskA) & b.resourceMask());
+                int missingFromB = Long.bitCount((~maskB) & a.resourceMask());
+                if (missingFromA + missingFromB == 0 && dSq > maxSpanSq) {
                     continue;
                 }
                 double dist = Math.sqrt(dSq);
-                double effectiveCost = dist / (1.0 + missingFromA * SCARCITY_WEIGHT_PER_KIND + missingFromB * 0.35);
-                candidates.add(new double[]{j, effectiveCost, missingFromA});
+                double effCost = dist / (1.0 + missingFromA * SCARCITY_WEIGHT_PER_KIND + missingFromB * 0.35);
+                candidates.add(new double[]{j, effCost, missingFromA});
             }
             candidates.sort(Comparator.comparingDouble(c -> c[1]));
 
@@ -362,111 +177,81 @@ public final class RoadEvolutionEngine {
                 if (connected >= MAX_ROADS_PER_SITE) {
                     break;
                 }
-                int targetIdx = (int) cand[0];
+                RoadNode b = active.get((int) cand[0]);
                 int missingKinds = (int) cand[2];
-                SettlementLifecycle b = active.get(targetIdx);
-                SettlementPoint pb = b.point();
-                String pairKey = roadPairKey(pa, pb);
-                if (byKey.containsKey(pairKey)) {
+                String pairKey = pairKey(a.settlementId(), b.settlementId());
+                if (byPair.containsKey(pairKey)) {
                     connected++;
                     continue;
                 }
 
-                List<RoadSegment> existingRoads = new ArrayList<>(byKey.values());
-                List<RoadPoint> rawPrimary = routeRoadAtEra(
-                        sampler,
-                        pa.chunkX(),
-                        pa.chunkZ(),
-                        pb.chunkX(),
-                        pb.chunkZ(),
-                        era,
-                        roadCfg,
-                        biomeLut,
+                List<RoadSegment> existing = new ArrayList<>(byPair.values());
+                List<RoadPoint> raw = routeAStar(
+                        geoSeed, geoTime,
+                        a.chunkX(), a.chunkZ(),
+                        b.chunkX(), b.chunkZ(),
                         missingKinds > 0,
-                        null,
-                        existingRoads
+                        existing
                 );
-                List<RoadPoint> primary = graftOntoExistingRoads(rawPrimary, existingRoads);
-                if (primary.size() < 2) {
+                List<RoadPoint> waypoints = graftOntoExisting(raw, existing);
+                if (waypoints.size() < 2) {
                     continue;
                 }
                 connected++;
 
-                boolean crossPolity = !pa.polityId().equals(pb.polityId());
+                boolean crossPolity = !a.polityId().equals(b.polityId());
                 double baseAttitude = crossPolity
-                        ? SettlementEvolutionEngine.deterministicTradeAttitude(
-                        worldSeed, pa.polityId(), pb.polityId(), ecoCfg.trade
-                )
-                        : 0.75;
-                double roadBoost = crossPolity ? roadCfg.crossPolityAttitudeBonus : 0.25;
-                double scarcityBoost = missingKinds * SCARCITY_VOLUME_BONUS;
-                double scaleAvg = 0.5 * (a.expansionFactorAt(era) + b.expansionFactorAt(era));
+                        ? deterministicAttitude(worldSeed, a.polityId(), b.polityId())
+                        : 0.78;
+                double roadBoost = crossPolity ? CROSS_POLITY_ATTITUDE_BONUS : 0.22;
+                double scaleAvg = 0.5 * (a.scaleFactor() + b.scaleFactor());
                 double volume = Math.clamp(
-                        (baseAttitude + roadBoost + scarcityBoost) * (0.45 + 0.55 * scaleAvg),
+                        (baseAttitude + roadBoost + missingKinds * SCARCITY_VOLUME_BONUS)
+                                * (0.45 + 0.55 * scaleAvg),
                         0.18,
                         1.0
                 );
-
-                String baseId = "RD_" + pa.settlementId() + "__" + pb.settlementId();
-                byKey.put(pairKey, new RoadSegment(
-                        baseId, pa.settlementId(), pb.settlementId(),
-                        pa.polityId(), pb.polityId(), primary, era, crossPolity, volume
+                double len = polylineLength(waypoints);
+                String roadId = "RD_" + a.settlementId() + "__" + b.settlementId();
+                byPair.put(pairKey, new RoadSegment(
+                        roadId,
+                        a.settlementId(),
+                        b.settlementId(),
+                        a.polityId(),
+                        b.polityId(),
+                        waypoints,
+                        civStep,
+                        crossPolity,
+                        volume,
+                        len
                 ));
-
-                if (enableAltRoutes && primary.size() >= 6) {
-                    List<RoadPoint> alt = routeRoadAtEra(
-                            sampler,
-                            pa.chunkX(),
-                            pa.chunkZ(),
-                            pb.chunkX(),
-                            pb.chunkZ(),
-                            era,
-                            roadCfg,
-                            biomeLut,
-                            missingKinds > 0,
-                            primary,
-                            null
-                    );
-                    if (alt.size() >= 2 && pathDivergesEnough(primary, alt, roadCfg.gridStepChunks * 2.5)) {
-                        byKey.put(pairKey + "#alt", new RoadSegment(
-                                baseId + "_alt", pa.settlementId(), pb.settlementId(),
-                                pa.polityId(), pb.polityId(), alt, era, crossPolity,
-                                Math.max(0.15, volume * 0.65)
-                        ));
-                    }
-                }
             }
         }
-        return new ArrayList<>(byKey.values());
+        return new ArrayList<>(byPair.values());
     }
 
-    private static List<RoadPoint> routeRoadAtEra(
-            BiomeSampler sampler,
+    private static List<RoadPoint> routeAStar(
+            long geoSeed,
+            double geoTime,
             double x1,
             double z1,
             double x2,
             double z2,
-            int era,
-            EvolutionConfig.RoadSettings roadCfg,
-            double[] biomeLut,
-            boolean scarceResourceRoute,
-            List<RoadPoint> penalizedPath,
+            boolean scarceRoute,
             List<RoadSegment> existingRoads
     ) {
-        BiomeBand startBiome = sampler.sampleChunkAtEra((int) Math.floor(x1), (int) Math.floor(z1), era);
-        BiomeBand goalBiome = sampler.sampleChunkAtEra((int) Math.floor(x2), (int) Math.floor(z2), era);
-        if (!Double.isFinite(biomeLut[startBiome.ordinal()])
-                || !Double.isFinite(biomeLut[goalBiome.ordinal()])) {
+        BiomeBand startBiome = sampleBiome(geoSeed, geoTime, (int) Math.floor(x1), (int) Math.floor(z1));
+        BiomeBand goalBiome = sampleBiome(geoSeed, geoTime, (int) Math.floor(x2), (int) Math.floor(z2));
+        if (startBiome == BiomeBand.OCEAN || goalBiome == BiomeBand.OCEAN) {
             return List.of();
         }
 
-        int step = Math.max(2, roadCfg.gridStepChunks);
+        int step = DEFAULT_GRID_STEP_CHUNKS;
         int sx = (int) Math.round(x1 / step);
         int sz = (int) Math.round(z1 / step);
         int gx = (int) Math.round(x2 / step);
         int gz = (int) Math.round(z2 / step);
-
-        int pad = Math.min(roadCfg.searchPadCells, scarceResourceRoute ? 10 : 6);
+        int pad = scarceRoute ? DEFAULT_SEARCH_PAD_CELLS : 6;
         int minX = Math.min(sx, gx) - pad;
         int maxX = Math.max(sx, gx) + pad;
         int minZ = Math.min(sz, gz) - pad;
@@ -478,21 +263,7 @@ public final class RoadEvolutionEngine {
             return List.of();
         }
 
-        boolean[] penalized = null;
-        if (penalizedPath != null && penalizedPath.size() > 4) {
-            penalized = new boolean[total];
-            for (int i = 2; i < penalizedPath.size() - 2; i++) {
-                RoadPoint pt = penalizedPath.get(i);
-                int px = (int) Math.round(pt.x() / step) - minX;
-                int pz = (int) Math.round(pt.z() / step) - minZ;
-                if (px >= 0 && px < w && pz >= 0 && pz < h) {
-                    penalized[pz * w + px] = true;
-                }
-            }
-        }
-
-        boolean[] onExistingRoad = markExistingRoadCells(existingRoads, minX, minZ, w, h, step);
-
+        boolean[] onExisting = markExistingCells(existingRoads, minX, minZ, w, h, step);
         int startIdx = (sz - minZ) * w + (sx - minX);
         int goalIdx = (gz - minZ) * w + (gx - minX);
 
@@ -515,8 +286,7 @@ public final class RoadEvolutionEngine {
                 {1, 0}, {-1, 0}, {0, 1}, {0, -1},
                 {1, 1}, {1, -1}, {-1, 1}, {-1, -1}
         };
-        int budgetFactor = scarceResourceRoute ? 28 : 18;
-        int maxExpanded = Math.clamp((int) (hypot * budgetFactor), 128, total);
+        int maxExpanded = Math.clamp((int) (hypot * (scarceRoute ? 28 : 18)), 128, total);
         int expanded = 0;
 
         while (!open.isEmpty() && expanded < maxExpanded) {
@@ -534,13 +304,13 @@ public final class RoadEvolutionEngine {
                     rev.add(new RoadPoint(tx * (double) step, tz * (double) step));
                     trace = cameFrom[trace];
                 }
-                List<RoadPoint> path = new ArrayList<>(rev.size() + 2);
-                path.add(new RoadPoint(x1, z1));
+                List<RoadPoint> out = new ArrayList<>(rev.size() + 2);
+                out.add(new RoadPoint(x1, z1));
                 for (int i = rev.size() - 1; i >= 0; i--) {
-                    path.add(rev.get(i));
+                    out.add(rev.get(i));
                 }
-                path.set(path.size() - 1, new RoadPoint(x2, z2));
-                return path;
+                out.set(out.size() - 1, new RoadPoint(x2, z2));
+                return out;
             }
             closed[curIdx] = true;
             expanded++;
@@ -554,17 +324,11 @@ public final class RoadEvolutionEngine {
                     continue;
                 }
                 if (d[0] != 0 && d[1] != 0) {
-                    int sideAIdx = (cz - minZ) * w + ((cx + d[0]) - minX);
-                    int sideBIdx = ((cz + d[1]) - minZ) * w + (cx - minX);
-                    double sideACost = cachedStepCost(
-                            sampler, cachedCost, sideAIdx, cx + d[0], cz, step, era,
-                            biomeLut, penalized, onExistingRoad
-                    );
-                    double sideBCost = cachedStepCost(
-                            sampler, cachedCost, sideBIdx, cx, cz + d[1], step, era,
-                            biomeLut, penalized, onExistingRoad
-                    );
-                    if (!Double.isFinite(sideACost) && !Double.isFinite(sideBCost)) {
+                    int sideA = (cz - minZ) * w + ((cx + d[0]) - minX);
+                    int sideB = ((cz + d[1]) - minZ) * w + (cx - minX);
+                    double cA = cellCost(geoSeed, geoTime, cachedCost, sideA, cx + d[0], cz, step, onExisting);
+                    double cB = cellCost(geoSeed, geoTime, cachedCost, sideB, cx, cz + d[1], step, onExisting);
+                    if (!Double.isFinite(cA) && !Double.isFinite(cB)) {
                         continue;
                     }
                 }
@@ -572,18 +336,15 @@ public final class RoadEvolutionEngine {
                 if (closed[nextIdx]) {
                     continue;
                 }
-                double terrainCost = cachedStepCost(
-                        sampler, cachedCost, nextIdx, nx, nz, step, era,
-                        biomeLut, penalized, onExistingRoad
-                );
-                if (!Double.isFinite(terrainCost)) {
+                double stepCost = cellCost(geoSeed, geoTime, cachedCost, nextIdx, nx, nz, step, onExisting);
+                if (!Double.isFinite(stepCost)) {
                     if (nextIdx != goalIdx) {
                         continue;
                     }
-                    terrainCost = roadCfg.endpointFallbackCost;
+                    stepCost = 4.0;
                 }
                 double moveLen = (d[0] != 0 && d[1] != 0) ? 1.4142135623730951 : 1.0;
-                double tentativeG = cur.g() + moveLen * terrainCost;
+                double tentativeG = cur.g() + moveLen * stepCost;
                 if (tentativeG < gScore[nextIdx]) {
                     cameFrom[nextIdx] = curIdx;
                     gScore[nextIdx] = tentativeG;
@@ -594,57 +355,75 @@ public final class RoadEvolutionEngine {
         return List.of();
     }
 
-    private static double cachedStepCost(
-            BiomeSampler sampler,
-            double[] cachedCost,
+    private static double cellCost(
+            long geoSeed,
+            double geoTime,
+            double[] cache,
             int idx,
             int gx,
             int gz,
             int step,
-            int era,
-            double[] biomeLut,
-            boolean[] penalized,
-            boolean[] onExistingRoad
+            boolean[] onExisting
     ) {
-        double cost = cachedCost[idx];
-        if (cost < 0.0) {
-            BiomeBand biome = sampler.sampleChunkAtEra(gx * step, gz * step, era);
-            cost = biomeLut[biome.ordinal()];
-            if (Double.isFinite(cost)) {
-                if (onExistingRoad != null && onExistingRoad[idx]) {
-                    cost *= EXISTING_ROAD_COST_FACTOR;
-                }
-                if (penalized != null && penalized[idx]) {
-                    cost *= ALT_ROUTE_PENALTY;
-                }
+        double c = cache[idx];
+        if (c < 0.0) {
+            BiomeBand b = sampleBiome(geoSeed, geoTime, gx * step, gz * step);
+            c = biomeStepCost(b);
+            if (Double.isFinite(c) && onExisting != null && onExisting[idx]) {
+                c *= EXISTING_ROAD_COST_FACTOR;
             }
-            cachedCost[idx] = cost;
+            cache[idx] = c;
         }
-        return cost;
+        return c;
     }
 
-    private static boolean[] markExistingRoadCells(
-            List<RoadSegment> existingRoads,
+    private static double biomeStepCost(BiomeBand biome) {
+        return switch (biome) {
+            case OCEAN -> Double.POSITIVE_INFINITY;
+            case PLAINS, STEPPE -> 1.0;
+            case COAST -> 1.15;
+            case FOREST, TAIGA -> 1.35;
+            case DESERT, TUNDRA -> 1.55;
+            case MOUNTAINS, ICE_CAVES -> 2.40;
+            case VOLCANIC -> 3.0;
+        };
+    }
+
+    private static BiomeBand sampleBiome(long geoSeed, double geoTime, int chunkX, int chunkZ) {
+        int ax = Math.floorDiv(chunkX, WorldScaleConstants.AREA_CHUNKS);
+        int az = Math.floorDiv(chunkZ, WorldScaleConstants.AREA_CHUNKS);
+        AreaField field = TerrainSimulator.getOrComputeArea(geoSeed, ax, az, geoTime);
+        int lx = Math.floorMod(chunkX, WorldScaleConstants.AREA_CHUNKS);
+        int lz = Math.floorMod(chunkZ, WorldScaleConstants.AREA_CHUNKS);
+        int ord = field.biomeOrdinals()[field.index(lx, lz)] & 0xFF;
+        BiomeBand[] bands = BiomeBand.values();
+        return ord < bands.length ? bands[ord] : BiomeBand.OCEAN;
+    }
+
+    private static boolean[] markExistingCells(
+            List<RoadSegment> existing,
             int minX,
             int minZ,
             int w,
             int h,
             int step
     ) {
-        if (existingRoads == null || existingRoads.isEmpty()) {
+        if (existing == null || existing.isEmpty()) {
             return null;
         }
         boolean[] mask = new boolean[w * h];
-        for (RoadSegment road : existingRoads) {
-            List<RoadPoint> pts = road.waypoints();
+        for (RoadSegment r : existing) {
+            List<RoadPoint> pts = r.waypoints();
             for (int i = 0; i < pts.size() - 1; i++) {
                 RoadPoint a = pts.get(i);
                 RoadPoint b = pts.get(i + 1);
-                int samples = Math.max(1, (int) Math.ceil(Math.hypot(b.x() - a.x(), b.z() - a.z()) / step));
+                int samples = Math.max(1, (int) Math.ceil(
+                        Math.hypot(b.chunkX() - a.chunkX(), b.chunkZ() - a.chunkZ()) / step
+                ));
                 for (int s = 0; s <= samples; s++) {
                     double t = s / (double) samples;
-                    int gx = (int) Math.round((a.x() + (b.x() - a.x()) * t) / step) - minX;
-                    int gz = (int) Math.round((a.z() + (b.z() - a.z()) * t) / step) - minZ;
+                    int gx = (int) Math.round((a.chunkX() + (b.chunkX() - a.chunkX()) * t) / step) - minX;
+                    int gz = (int) Math.round((a.chunkZ() + (b.chunkZ() - a.chunkZ()) * t) / step) - minZ;
                     if (gx >= 0 && gx < w && gz >= 0 && gz < h) {
                         mask[gz * w + gx] = true;
                     }
@@ -654,8 +433,7 @@ public final class RoadEvolutionEngine {
         return mask;
     }
 
-    /** 将与已有道路近似平行且距离 < 10 区块的路段嫁接到现有道路上，保留两端聚落锚点 */
-    private static List<RoadPoint> graftOntoExistingRoads(
+    private static List<RoadPoint> graftOntoExisting(
             List<RoadPoint> path,
             List<RoadSegment> existingRoads
     ) {
@@ -664,14 +442,14 @@ public final class RoadEvolutionEngine {
         }
         List<RoadPoint> snapped = new ArrayList<>(path.size());
         snapped.add(path.getFirst());
-        RoadSegment lockedRoad = null;
+        RoadSegment locked = null;
 
         for (int i = 1; i < path.size() - 1; i++) {
             RoadPoint prev = path.get(i - 1);
             RoadPoint cur = path.get(i);
             RoadPoint next = path.get(i + 1);
-            double tx = next.x() - prev.x();
-            double tz = next.z() - prev.z();
+            double tx = next.chunkX() - prev.chunkX();
+            double tz = next.chunkZ() - prev.chunkZ();
             double tLen = Math.hypot(tx, tz);
             if (tLen < 1e-6) {
                 snapped.add(cur);
@@ -680,70 +458,66 @@ public final class RoadEvolutionEngine {
             double ux = tx / tLen;
             double uz = tz / tLen;
 
-            RoadPoint graftTarget = null;
-            if (lockedRoad != null) {
-                graftTarget = findParallelSnapPoint(lockedRoad, cur, ux, uz, GRAFT_MAX_DIST_CHUNKS);
-                if (graftTarget == null) {
-                    lockedRoad = null;
+            RoadPoint target = null;
+            if (locked != null) {
+                target = findParallelSnap(locked, cur, ux, uz);
+                if (target == null) {
+                    locked = null;
                 }
             }
-            if (graftTarget == null) {
-                double bestDist = GRAFT_MAX_DIST_CHUNKS;
+            if (target == null) {
+                double best = GRAFT_MAX_DIST_CHUNKS;
                 for (RoadSegment road : existingRoads) {
-                    RoadPoint candidate = findParallelSnapPoint(road, cur, ux, uz, bestDist);
-                    if (candidate != null) {
-                        double d = Math.hypot(cur.x() - candidate.x(), cur.z() - candidate.z());
-                        if (d < bestDist) {
-                            bestDist = d;
-                            graftTarget = candidate;
-                            lockedRoad = road;
+                    RoadPoint cand = findParallelSnap(road, cur, ux, uz);
+                    if (cand != null) {
+                        double d = Math.hypot(cur.chunkX() - cand.chunkX(), cur.chunkZ() - cand.chunkZ());
+                        if (d < best) {
+                            best = d;
+                            target = cand;
+                            locked = road;
                         }
                     }
                 }
             }
-            snapped.add(graftTarget != null ? graftTarget : cur);
+            snapped.add(target != null ? target : cur);
         }
-
         snapped.add(path.getLast());
-        return dedupeConsecutivePoints(snapped);
+        return dedupe(snapped);
     }
 
-    private static RoadPoint findParallelSnapPoint(
-            RoadSegment road,
-            RoadPoint cur,
-            double ux,
-            double uz,
-            double maxDist
-    ) {
-        double bestDist = maxDist;
-        RoadPoint best = null;
-        List<RoadPoint> rPts = road.waypoints();
-        for (int j = 0; j < rPts.size() - 1; j++) {
-            RoadPoint a = rPts.get(j);
-            RoadPoint b = rPts.get(j + 1);
-            double sx = b.x() - a.x();
-            double sz = b.z() - a.z();
+    private static RoadPoint findParallelSnap(RoadSegment road, RoadPoint cur, double ux, double uz) {
+        double best = GRAFT_MAX_DIST_CHUNKS;
+        RoadPoint out = null;
+        List<RoadPoint> pts = road.waypoints();
+        for (int i = 0; i < pts.size() - 1; i++) {
+            RoadPoint a = pts.get(i);
+            RoadPoint b = pts.get(i + 1);
+            double sx = b.chunkX() - a.chunkX();
+            double sz = b.chunkZ() - a.chunkZ();
             double sLenSq = sx * sx + sz * sz;
             if (sLenSq < 1e-6) {
                 continue;
             }
-            double sLen = Math.sqrt(sLenSq);
-            if (Math.abs((ux * sx + uz * sz) / sLen) < GRAFT_PARALLEL_COS) {
+            if (Math.abs((ux * sx + uz * sz) / Math.sqrt(sLenSq)) < GRAFT_PARALLEL_COS) {
                 continue;
             }
-            double proj = Math.clamp(((cur.x() - a.x()) * sx + (cur.z() - a.z()) * sz) / sLenSq, 0.0, 1.0);
-            double px = a.x() + proj * sx;
-            double pz = a.z() + proj * sz;
-            double d = Math.hypot(cur.x() - px, cur.z() - pz);
-            if (d < bestDist) {
-                bestDist = d;
-                best = new RoadPoint(px, pz);
+            double proj = Math.clamp(
+                    ((cur.chunkX() - a.chunkX()) * sx + (cur.chunkZ() - a.chunkZ()) * sz) / sLenSq,
+                    0.0,
+                    1.0
+            );
+            double px = a.chunkX() + proj * sx;
+            double pz = a.chunkZ() + proj * sz;
+            double d = Math.hypot(cur.chunkX() - px, cur.chunkZ() - pz);
+            if (d < best) {
+                best = d;
+                out = new RoadPoint(px, pz);
             }
         }
-        return best;
+        return out;
     }
 
-    private static List<RoadPoint> dedupeConsecutivePoints(List<RoadPoint> pts) {
+    private static List<RoadPoint> dedupe(List<RoadPoint> pts) {
         if (pts.size() <= 2) {
             return pts;
         }
@@ -752,7 +526,7 @@ public final class RoadEvolutionEngine {
         for (int i = 1; i < pts.size() - 1; i++) {
             RoadPoint prev = out.getLast();
             RoadPoint cur = pts.get(i);
-            if (Math.hypot(cur.x() - prev.x(), cur.z() - prev.z()) >= 0.5) {
+            if (Math.hypot(cur.chunkX() - prev.chunkX(), cur.chunkZ() - prev.chunkZ()) >= 0.5) {
                 out.add(cur);
             }
         }
@@ -760,34 +534,23 @@ public final class RoadEvolutionEngine {
         return out;
     }
 
-    private static double[] buildBiomeCostLut(EvolutionConfig.RoadSettings roadCfg) {
-        BiomeBand[] bands = BiomeBand.values();
-        double[] lut = new double[bands.length];
-        for (int i = 0; i < bands.length; i++) {
-            lut[i] = roadBiomeStepCost(bands[i], roadCfg);
+    private static double polylineLength(List<RoadPoint> pts) {
+        double sum = 0.0;
+        for (int i = 0; i < pts.size() - 1; i++) {
+            sum += Math.hypot(
+                    pts.get(i + 1).chunkX() - pts.get(i).chunkX(),
+                    pts.get(i + 1).chunkZ() - pts.get(i).chunkZ()
+            );
         }
-        return lut;
+        return sum;
     }
 
-    private static boolean pathDivergesEnough(List<RoadPoint> a, List<RoadPoint> b, double minMidShift) {
-        RoadPoint midA = a.get(a.size() / 2);
-        RoadPoint midB = b.get(b.size() / 2);
-        return Math.hypot(midA.x() - midB.x(), midA.z() - midB.z()) >= minMidShift;
-    }
-
-    private static String roadPairKey(SettlementPoint a, SettlementPoint b) {
-        String ka = a.settlementId() + "@" + Math.round(a.chunkX()) + "," + Math.round(a.chunkZ());
-        String kb = b.settlementId() + "@" + Math.round(b.chunkX()) + "," + Math.round(b.chunkZ());
-        return ka.compareTo(kb) <= 0 ? (ka + "|" + kb) : (kb + "|" + ka);
+    private static String pairKey(String a, String b) {
+        return a.compareTo(b) <= 0 ? (a + "|" + b) : (b + "|" + a);
     }
 
     private static double pointToSegmentDistance(
-            double px,
-            double pz,
-            double x1,
-            double z1,
-            double x2,
-            double z2
+            double px, double pz, double x1, double z1, double x2, double z2
     ) {
         double dx = x2 - x1;
         double dz = z2 - z1;
@@ -799,34 +562,23 @@ public final class RoadEvolutionEngine {
         return Math.hypot(px - (x1 + t * dx), pz - (z1 + t * dz));
     }
 
-    private static boolean containsBiomeName(List<String> list, BiomeBand biome) {
-        if (list == null || biome == null) {
-            return false;
+    static double deterministicAttitude(long worldSeed, String ownerPolity, String partnerPolity) {
+        long h = mix64(
+                worldSeed
+                        ^ (ownerPolity.hashCode() * 0x9E3779B97F4A7C15L)
+                        ^ (partnerPolity.hashCode() * 0xBF58476D1CE4E5B9L)
+        );
+        double roll = (h >>> 11) * (1.0 / (1L << 53));
+        if (roll < 0.14) {
+            return 0.0;
         }
-        String target = biome.name();
-        for (String item : list) {
-            if (item != null && item.trim().toUpperCase(Locale.ROOT).equals(target)) {
-                return true;
-            }
-        }
-        return false;
+        double spanRoll = (mix64(h ^ 0x31337L) >>> 11) * (1.0 / (1L << 53));
+        return 0.25 + spanRoll * 0.70;
     }
 
-    private static double roadBiomeStepCost(BiomeBand biome, EvolutionConfig.RoadSettings roadCfg) {
-        if (containsBiomeName(roadCfg.blockedBiomes, biome)) {
-            return Double.POSITIVE_INFINITY;
-        }
-        String target = biome.name();
-        for (Map.Entry<String, Double> entry : roadCfg.biomeStepCosts.entrySet()) {
-            if (entry.getKey() != null
-                    && entry.getKey().trim().toUpperCase(Locale.ROOT).equals(target)) {
-                return entry.getValue();
-            }
-        }
-        return roadCfg.defaultStepCost;
-    }
-
-    public static void clearLazyRoadCache() {
-        LAZY_ERA_ROADS.clear();
+    private static long mix64(long z) {
+        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+        return z ^ (z >>> 31);
     }
 }

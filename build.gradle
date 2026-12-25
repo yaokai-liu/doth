@@ -95,7 +95,7 @@ tasks.register('runVisualizer', JavaExec) {
     workingDir = project.layout.projectDirectory.asFile
 
     def visHost = (project.findProperty('visualizerHost') ?: '127.0.0.1').toString()
-    def visPort = (project.findProperty('visualizerPort') ?: '8765').toString()
+    def visPort = (project.findProperty('visualizerPort') ?: '9000').toString()
     def visConfigDir = project.findProperty('visualizerConfigDir')
             ? project.file(project.property('visualizerConfigDir')).absolutePath
             : project.layout.projectDirectory.dir('config/doth').asFile.absolutePath

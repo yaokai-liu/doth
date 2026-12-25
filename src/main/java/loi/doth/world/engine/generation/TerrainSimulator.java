@@ -1,429 +1,659 @@
 package loi.doth.world.engine.generation;
 
-import loi.doth.world.data.Geography.TerrainParams;
-import loi.doth.world.engine.generation.ChunkFieldSampler.BiomeBand;
+import loi.doth.config.ConfigManager;
+import loi.doth.config.ResourceConfig;
+import loi.doth.config.TerrainConfig;
+import loi.doth.config.WorldScaleConstants;
+import loi.doth.world.data.Terrain.AreaField;
+import loi.doth.world.data.Terrain.AreaKey;
+import loi.doth.world.data.Terrain.BiomeBand;
 
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class TerrainSimulator {
 
-    public record BakedSnapshot(
-            BiomeBand[] biomes,
-            short[] elevationsMilli
+    public static final int AREA_SIZE = WorldScaleConstants.AREA_CHUNKS; // 64
+    public static final int AREA_CELL_COUNT = AREA_SIZE * AREA_SIZE;     // 4096
+    public static final double YEARS_PER_CREATION_TICK = 100_000.0;
+    public static final double YEARS_PER_CIV_STEP = 10.0;
+    public static final double CREATION_TICKS_PER_CIV_STEP =
+            YEARS_PER_CIV_STEP / YEARS_PER_CREATION_TICK; // 1e-4
+
+    /** GPU 友好的扁平板块描述（x, z, vx, vz, baseElev, isContinental） */
+    public static final int PLATE_STRIDE = 6;
+
+    private static final double BASE_PLATE_CHUNKS = WorldScaleConstants.LANDY_CHUNKS;     // 1 landy
+    private static final double BASE_BOUNDARY_CHUNKS = WorldScaleConstants.REGION_CHUNKS; // 1 region
+    private static final double BASE_DRIFT_LANDY_FRACTION = 0.10;
+    private static final double BASE_WARP_CELL_RATIO = 0.42;
+    private static final double BASE_WARP_AMP_RATIO = 1.45;
+    private static final double BASE_COAST_BLEND_RATIO = 1.35;
+    private static final double BASE_RELIEF_WAVELENGTH_CHUNKS = 2200.0;
+
+    /** 由归一化 TerrainConfig 编译并缓存的运行时参数快照 */
+    public record CompiledTerrainParams(
+            int creationTicks,
+            int plateCellChunks,
+            double plateJitter,
+            double plateDriftChunksPerTick,
+            double oceanicBaseElev,
+            double continentalBaseElev,
+            double continentalRatio,
+            double convergenceUplift,
+            double divergenceRift,
+            double transformShearRidge,
+            double boundaryWidthChunks,
+            double erosionRatePerTick,
+            double seaLevelElev,
+            double warpFreq,
+            double warpAmpChunks,
+            double warpDetailFreq,
+            double warpDetailAmpChunks,
+            double coastBlendWidthChunks,
+            double softScaleChunks,
+            double reliefBaseFreq,
+            double reliefDetailFreq,
+            double continentalReliefAmp,
+            double continentalBandReliefAmp,
+            double oceanicReliefAmp,
+            double oceanicBandReliefAmp
     ) {
     }
 
-    private record RegionKey(long geoSeed, int rx, int rz, TerrainParams params) {
+    /** 可替换为 GPU Compute Shader 后端的 Area 批量计算接口 */
+    @FunctionalInterface
+    public interface AreaComputeBackend {
+        AreaField computeArea(
+                long geoSeed,
+                int areaX,
+                int areaZ,
+                double geoTime,
+                CompiledTerrainParams params,
+                CompiledResourceRule[] rules
+        );
     }
 
-    private record SnapshotKey(long geoSeed, int rx, int rz, int checkpointTick, TerrainParams params) {
-    }
-
-    private static volatile TerrainParams activeParams = TerrainParams.defaults();
-
-    public static void configure(TerrainParams params) {
-        activeParams = params != null ? params : TerrainParams.defaults();
-    }
-
-    public static TerrainParams activeParams() {
-        return activeParams;
-    }
-
-    private static final class GeoState {
-        final RegionKey region;
-        final TerrainParams p;
-        final int innerSize;
-        final int padCells;
-        final int gridSize;
-        final float[] baseElev;
-        final float[] baseMoisture;
-        final float[] edgeBlend;
-        float[] elev;
-        float[] nextElev;
-        float[] flow;
-        float[] temp;
-        float[] moisture;
-        float[] vx;
-        float[] vz;
-        int currentTick;
-
-        GeoState(RegionKey region) {
-            this.region = region;
-            this.p = region.params();
-            this.innerSize = p.innerSize();
-            this.padCells = p.padCells();
-            this.gridSize = p.gridSize();
-            int total = gridSize * gridSize;
-            this.baseElev = new float[total];
-            this.baseMoisture = new float[total];
-            this.edgeBlend = new float[total];
-            this.elev = new float[total];
-            this.nextElev = new float[total];
-            this.flow = new float[total];
-            this.temp = new float[total];
-            this.moisture = new float[total];
-            this.vx = new float[total];
-            this.vz = new float[total];
-            initCrust();
-        }
-
-        private void initCrust() {
-            long seed = region.geoSeed();
-            int cellChunks = p.cellChunks();
-            int originCellX = region.rx() * innerSize - padCells;
-            int originCellZ = region.rz() * innerSize - padCells;
-            float featherSpan = (float) Math.max(1, padCells);
-
-            for (int gz = 0; gz < gridSize; gz++) {
-                double wz = (originCellZ + gz) * (double) cellChunks;
-                int distZ = Math.min(gz, gridSize - 1 - gz);
-                for (int gx = 0; gx < gridSize; gx++) {
-                    double wx = (originCellX + gx) * (double) cellChunks;
-                    int distX = Math.min(gx, gridSize - 1 - gx);
-                    int i = gz * gridSize + gx;
-
-                    double warpX = valueFbm(seed ^ 0x61F1L, wx * p.warpFrequency(), wz * p.warpFrequency(), p)
-                            * p.warpAmplitudeChunks();
-                    double warpZ = valueFbm(
-                            seed ^ 0x71A2L,
-                            wx * p.warpFrequency() + 31.0,
-                            wz * p.warpFrequency() - 19.0,
-                            p
-                    ) * p.warpAmplitudeChunks();
-                    double sx = wx + warpX;
-                    double sz = wz + warpZ;
-
-                    float h0 = (float) valueFbm(seed ^ 0x11A1L, sx * p.elevFrequency(), sz * p.elevFrequency(), p);
-                    float m0 = (float) (0.5 + 0.5 * valueFbm(
-                            seed ^ 0x51E1L,
-                            sx * p.moistureFrequency() - 7.0,
-                            sz * p.moistureFrequency() + 15.0,
-                            p
-                    ));
-
-                    baseElev[i] = h0;
-                    baseMoisture[i] = m0;
-                    elev[i] = h0;
-                    moisture[i] = m0;
-                    vx[i] = (float) valueFbm(
-                            seed ^ 0x21B1L,
-                            wx * p.plateFrequency() + 17.0,
-                            wz * p.plateFrequency() - 9.0,
-                            p
-                    );
-                    vz[i] = (float) valueFbm(
-                            seed ^ 0x31C1L,
-                            wx * p.plateFrequency() - 13.0,
-                            wz * p.plateFrequency() + 23.0,
-                            p
-                    );
-                    temp[i] = (float) valueFbm(
-                            seed ^ 0x41D1L,
-                            wx * p.tempFrequency() + 41.0,
-                            wz * p.tempFrequency() - 27.0,
-                            p
-                    );
-                    flow[i] = 1.0f;
-
-                    float t = Math.clamp(Math.min(distX, distZ) / featherSpan, 0.0f, 1.0f);
-                    edgeBlend[i] = t * t * (3.0f - 2.0f * t);
-                }
+    public record CompiledResourceRule(
+            int index,
+            long bit,
+            String id,
+            float[] biomeWeights,
+            int minFormationTick,
+            int maxFormationTick,
+            int minElevMilli,
+            int maxElevMilli,
+            int minDepthMeters,
+            int maxDepthMeters,
+            long requiredCompanionMask,
+            int companionRadiusChunks,
+            double meanScaleChunks,
+            double scaleSpreadRatio,
+            ResourceConfig.ScatterMode scatterMode,
+            double density,
+            long ruleSalt
+    ) {
+        boolean matchesTimeAndElev(double geoTime, int elevMilli) {
+            if (geoTime < minFormationTick) {
+                return false;
             }
-        }
-
-        synchronized void advanceTo(int targetTick, Map<SnapshotKey, BakedSnapshot> bakedCache) {
-            while (currentTick < targetTick) {
-                stepOneTick(currentTick);
-                currentTick++;
-                boolean shouldBake = currentTick == targetTick
-                        || (currentTick >= p.prehistoryTicks() && currentTick % p.checkpointInterval() == 0);
-                if (shouldBake) {
-                    SnapshotKey snapKey = new SnapshotKey(region.geoSeed(), region.rx(), region.rz(), currentTick, p);
-                    bakedCache.computeIfAbsent(snapKey, k -> bakeInnerSnapshot());
-                }
+            if (maxFormationTick >= 0 && geoTime > maxFormationTick) {
+                return false;
             }
-        }
-
-        private void stepOneTick(int t) {
-            boolean doHydro = (t % 4 == 0);
-            float tectonicScale = (float) p.tectonicScale();
-            for (int gz = 1; gz < gridSize - 1; gz++) {
-                int row = gz * gridSize;
-                for (int gx = 1; gx < gridSize - 1; gx++) {
-                    int i = row + gx;
-                    float h = elev[i];
-
-                    float div = (vx[i + 1] - vx[i - 1]) + (vz[i + gridSize] - vz[i - gridSize]);
-                    float tectonicDelta = -div * tectonicScale;
-
-                    float avgNb = (elev[i - 1] + elev[i + 1] + elev[i - gridSize] + elev[i + gridSize]) * 0.25f;
-                    float diff = h - avgNb;
-                    float thermal = Math.abs(diff) > 0.018f ? -diff * 0.18f : -diff * 0.04f;
-
-                    float updated = h + tectonicDelta + thermal;
-                    if (doHydro && h > -0.05f) {
-                        int lowest = i;
-                        float lowH = h;
-                        if (elev[i - 1] < lowH) {
-                            lowH = elev[i - 1];
-                            lowest = i - 1;
-                        }
-                        if (elev[i + 1] < lowH) {
-                            lowH = elev[i + 1];
-                            lowest = i + 1;
-                        }
-                        if (elev[i - gridSize] < lowH) {
-                            lowH = elev[i - gridSize];
-                            lowest = i - gridSize;
-                        }
-                        if (elev[i + gridSize] < lowH) {
-                            lowH = elev[i + gridSize];
-                            lowest = i + gridSize;
-                        }
-                        if (lowest != i) {
-                            float slope = h - lowH;
-                            float carve = Math.min(slope * 0.25f, 0.0012f * Math.min(8.0f, flow[i]));
-                            updated -= carve;
-                            flow[lowest] = Math.min(12.0f, flow[lowest] + flow[i] * 0.12f);
-                        }
-                        flow[i] = Math.max(0.5f, flow[i] * 0.88f + moisture[i] * 0.2f);
-                    }
-
-                    float blend = edgeBlend[i];
-                    float feathered = baseElev[i] + (updated - baseElev[i]) * blend;
-                    nextElev[i] = Math.clamp(feathered, -1.0f, 1.2f);
-                }
-            }
-            for (int k = 0; k < gridSize; k++) {
-                nextElev[k] = baseElev[k];
-                int bottom = (gridSize - 1) * gridSize + k;
-                nextElev[bottom] = baseElev[bottom];
-                int left = k * gridSize;
-                nextElev[left] = baseElev[left];
-                int right = k * gridSize + (gridSize - 1);
-                nextElev[right] = baseElev[right];
-            }
-            float[] tmp = elev;
-            elev = nextElev;
-            nextElev = tmp;
-
-            if (t % 10 == 0) {
-                for (int gz = 1; gz < gridSize - 1; gz++) {
-                    int row = gz * gridSize;
-                    for (int gx = 1; gx < gridSize - 1; gx++) {
-                        int i = row + gx;
-                        float nbMoist = (moisture[i - 1] + moisture[i + 1]
-                                + moisture[i - gridSize] + moisture[i + gridSize]) * 0.25f;
-                        float rainShadow = elev[i] > 0.28f ? -0.012f : 0.0f;
-                        float riverWet = flow[i] > 2.2f ? 0.015f : 0.0f;
-                        float rawMoist = moisture[i] * 0.85f + nbMoist * 0.15f + rainShadow + riverWet;
-                        float featheredMoist = baseMoisture[i] + (rawMoist - baseMoisture[i]) * edgeBlend[i];
-                        moisture[i] = Math.clamp(featheredMoist, 0.0f, 1.0f);
-                    }
-                }
-            }
-        }
-
-        private BakedSnapshot bakeInnerSnapshot() {
-            BiomeBand[] biomes = new BiomeBand[innerSize * innerSize];
-            short[] heights = new short[innerSize * innerSize];
-            for (int lz = 0; lz < innerSize; lz++) {
-                int gz = lz + padCells;
-                for (int lx = 0; lx < innerSize; lx++) {
-                    int gx = lx + padCells;
-                    int i = gz * gridSize + gx;
-                    int outIdx = lz * innerSize + lx;
-                    biomes[outIdx] = classifyBiome(elev[i], flow[i], temp[i], moisture[i]);
-                    heights[outIdx] = (short) Math.round(Math.clamp(elev[i], -1.0f, 1.2f) * 1000.0f);
-                }
-            }
-            return new BakedSnapshot(biomes, heights);
+            return elevMilli >= minElevMilli && elevMilli <= maxElevMilli;
         }
     }
 
-    private static final Map<RegionKey, GeoState> LIVE_STATES = new ConcurrentHashMap<>();
-    private static final Map<SnapshotKey, BakedSnapshot> SNAPSHOT_CACHE = new ConcurrentHashMap<>();
+    private static volatile TerrainConfig cachedTerrainConfig;
+    private static volatile CompiledTerrainParams cachedTerrainParams;
+    private static volatile CompiledResourceRule[] cachedResourceRules;
+    private static volatile AreaComputeBackend backend = TerrainSimulator::computeAreaCpu;
+    private static final ConcurrentHashMap<AreaKey, AreaField> AREA_CACHE = new ConcurrentHashMap<>();
 
     private TerrainSimulator() {
     }
 
-    public static boolean isDeepOcean(BiomeBand biome, int elevMilli) {
-        return isDeepOcean(biome, elevMilli, activeParams);
-    }
-
-    public static boolean isDeepOcean(BiomeBand biome, int elevMilli, TerrainParams params) {
-        TerrainParams p = params != null ? params : activeParams;
-        return biome == BiomeBand.OCEAN || elevMilli < p.deepOceanElevMilli();
-    }
-
-    public static boolean isShallowWaterSite(BiomeBand biome, int elevMilli) {
-        return isShallowWaterSite(biome, elevMilli, activeParams);
-    }
-
-    public static boolean isShallowWaterSite(BiomeBand biome, int elevMilli, TerrainParams params) {
-        TerrainParams p = params != null ? params : activeParams;
-        return biome == BiomeBand.COAST && elevMilli < p.shallowWaterElevMilli();
-    }
-
-    public static String classifyResourceAt(
-            long geoSeed,
-            BiomeBand biome,
-            int chunkX,
-            int chunkZ,
-            int elevMilli,
-            ResourceCatalog catalog
-    ) {
-        return catalog.classifyAt(geoSeed, biome, chunkX, chunkZ, elevMilli);
-    }
-
-    public static BiomeBand sampleBiomeAtTick(long geoSeed, int chunkX, int chunkZ, int totalGeoTick) {
-        return sampleBiomeAtTick(geoSeed, chunkX, chunkZ, totalGeoTick, activeParams);
-    }
-
-    public static BiomeBand sampleBiomeAtTick(
-            long geoSeed,
-            int chunkX,
-            int chunkZ,
-            int totalGeoTick,
-            TerrainParams params
-    ) {
-        TerrainParams p = params != null ? params : activeParams;
-        BakedSnapshot baked = loadSnapshot(geoSeed, chunkX, chunkZ, totalGeoTick, p);
-        int lx = Math.floorMod(chunkX, p.regionChunks()) / p.cellChunks();
-        int lz = Math.floorMod(chunkZ, p.regionChunks()) / p.cellChunks();
-        return baked.biomes()[lz * p.innerSize() + lx];
-    }
-
-    /** 双线性插值返回量化后的区块高程（单位：千分之一，范围 [-1000, 1200]） */
-    public static int sampleElevationMilliAtTick(long geoSeed, int chunkX, int chunkZ, int totalGeoTick) {
-        return sampleElevationMilliAtTick(geoSeed, chunkX, chunkZ, totalGeoTick, activeParams);
-    }
-
-    public static int sampleElevationMilliAtTick(
-            long geoSeed,
-            int chunkX,
-            int chunkZ,
-            int totalGeoTick,
-            TerrainParams params
-    ) {
-        TerrainParams p = params != null ? params : activeParams;
-        int cell = p.cellChunks();
-        if (cell <= 1) {
-            return sampleGridElevationMilli(geoSeed, chunkX, chunkZ, totalGeoTick, p);
+    public static TerrainConfig terrainConfig() {
+        TerrainConfig cfg = cachedTerrainConfig;
+        if (cfg == null) {
+            synchronized (TerrainSimulator.class) {
+                cfg = cachedTerrainConfig;
+                if (cfg == null) {
+                    cfg = ConfigManager.loadStrict(TerrainConfig.SPEC);
+                    cachedTerrainConfig = cfg;
+                    cachedTerrainParams = compileTerrainParams(cfg);
+                }
+            }
         }
-        double gx = (chunkX + 0.5) / cell - 0.5;
-        double gz = (chunkZ + 0.5) / cell - 0.5;
-        int x0 = (int) Math.floor(gx);
-        int z0 = (int) Math.floor(gz);
-        double fx = gx - x0;
-        double fz = gz - z0;
-
-        int h00 = sampleGridElevationMilli(geoSeed, x0 * cell, z0 * cell, totalGeoTick, p);
-        int h10 = sampleGridElevationMilli(geoSeed, (x0 + 1) * cell, z0 * cell, totalGeoTick, p);
-        int h01 = sampleGridElevationMilli(geoSeed, x0 * cell, (z0 + 1) * cell, totalGeoTick, p);
-        int h11 = sampleGridElevationMilli(geoSeed, (x0 + 1) * cell, (z0 + 1) * cell, totalGeoTick, p);
-
-        double hx0 = h00 + (h10 - h00) * fx;
-        double hx1 = h01 + (h11 - h01) * fx;
-        return (int) Math.round(hx0 + (hx1 - hx0) * fz);
+        return cfg;
     }
 
-    private static int sampleGridElevationMilli(
-            long geoSeed,
-            int chunkX,
-            int chunkZ,
-            int totalGeoTick,
-            TerrainParams p
-    ) {
-        BakedSnapshot baked = loadSnapshot(geoSeed, chunkX, chunkZ, totalGeoTick, p);
-        int lx = Math.floorMod(chunkX, p.regionChunks()) / p.cellChunks();
-        int lz = Math.floorMod(chunkZ, p.regionChunks()) / p.cellChunks();
-        return baked.elevationsMilli()[lz * p.innerSize() + lx];
+    public static CompiledTerrainParams terrainParams() {
+        CompiledTerrainParams p = cachedTerrainParams;
+        if (p == null) {
+            synchronized (TerrainSimulator.class) {
+                p = cachedTerrainParams;
+                if (p == null) {
+                    TerrainConfig cfg = ConfigManager.loadStrict(TerrainConfig.SPEC);
+                    cachedTerrainConfig = cfg;
+                    p = compileTerrainParams(cfg);
+                    cachedTerrainParams = p;
+                }
+            }
+        }
+        return p;
+    }
+
+    public static CompiledResourceRule[] resourceRules() {
+        CompiledResourceRule[] rules = cachedResourceRules;
+        if (rules == null) {
+            synchronized (TerrainSimulator.class) {
+                rules = cachedResourceRules;
+                if (rules == null) {
+                    ResourceConfig resCfg = ConfigManager.loadStrict(ResourceConfig.SPEC);
+                    rules = compileResources(resCfg);
+                    cachedResourceRules = rules;
+                }
+            }
+        }
+        return rules;
+    }
+
+    public static void reloadConfigs() {
+        synchronized (TerrainSimulator.class) {
+            TerrainConfig tCfg = ConfigManager.loadStrict(TerrainConfig.SPEC);
+            cachedTerrainConfig = tCfg;
+            cachedTerrainParams = compileTerrainParams(tCfg);
+            cachedResourceRules = compileResources(ConfigManager.loadStrict(ResourceConfig.SPEC));
+            AREA_CACHE.clear();
+        }
+    }
+
+    public static void setBackend(AreaComputeBackend customBackend) {
+        if (customBackend != null) {
+            backend = customBackend;
+            AREA_CACHE.clear();
+        }
     }
 
     public static void clearCache() {
-        LIVE_STATES.clear();
-        SNAPSHOT_CACHE.clear();
+        AREA_CACHE.clear();
     }
 
-    private static BakedSnapshot loadSnapshot(
+    public static String resourceIdOf(short ruleIndex) {
+        CompiledResourceRule[] rules = resourceRules();
+        if (ruleIndex < 0 || ruleIndex >= rules.length) {
+            return "";
+        }
+        return rules[ruleIndex].id();
+    }
+
+    private static CompiledTerrainParams compileTerrainParams(TerrainConfig cfg) {
+        int ticks = cfg.creationTicks;
+        int plateCell = Math.max(128, (int) Math.round(BASE_PLATE_CHUNKS * cfg.plateScale));
+        double driftSpeed = (BASE_DRIFT_LANDY_FRACTION * BASE_PLATE_CHUNKS * cfg.plateDriftScale)
+                / Math.max(1, ticks);
+        double boundaryWidth = Math.max(16.0, BASE_BOUNDARY_CHUNKS * cfg.boundaryWidthScale);
+        double warpFreq = 1.0 / Math.max(64.0, plateCell * BASE_WARP_CELL_RATIO * cfg.boundaryWarpScale);
+        double warpAmp = boundaryWidth * BASE_WARP_AMP_RATIO * cfg.boundaryWarpStrength;
+        double coastBlend = Math.max(24.0, boundaryWidth * BASE_COAST_BLEND_RATIO * cfg.coastBlendScale);
+        double reliefBaseFreq = 1.0 / Math.max(64.0, BASE_RELIEF_WAVELENGTH_CHUNKS * cfg.reliefScale);
+
+        return new CompiledTerrainParams(
+                ticks,
+                plateCell,
+                cfg.plateJitter,
+                driftSpeed,
+                cfg.oceanicBaseElev,
+                cfg.continentalBaseElev,
+                cfg.continentalRatio,
+                cfg.convergenceUplift,
+                cfg.divergenceRift,
+                cfg.transformShearRidge,
+                boundaryWidth,
+                cfg.erosionRatePerTick,
+                cfg.seaLevelElev,
+                warpFreq,
+                warpAmp,
+                warpFreq * cfg.boundaryWarpDetailFreq,
+                warpAmp * cfg.boundaryWarpDetailRatio,
+                coastBlend,
+                Math.max(24.0, coastBlend * 0.65),
+                reliefBaseFreq,
+                reliefBaseFreq * cfg.reliefDetailFreq,
+                cfg.continentalReliefAmp,
+                cfg.continentalBandReliefAmp,
+                cfg.oceanicReliefAmp,
+                cfg.oceanicBandReliefAmp
+        );
+    }
+
+    /** 多线程并行生成一批 Area（适用于创世预热或窗口加载） */
+    public static List<AreaField> computeAreasParallel(
             long geoSeed,
-            int chunkX,
-            int chunkZ,
-            int totalGeoTick,
-            TerrainParams p
+            List<int[]> areaCoords,
+            int civStep
     ) {
-        int safeTick = Math.max(1, totalGeoTick);
-        int interval = p.checkpointInterval();
-        int bucketTick = ((safeTick + interval - 1) / interval) * interval;
-        int regionChunks = p.regionChunks();
-        int rx = Math.floorDiv(chunkX, regionChunks);
-        int rz = Math.floorDiv(chunkZ, regionChunks);
-
-        SnapshotKey snapKey = new SnapshotKey(geoSeed, rx, rz, bucketTick, p);
-        BakedSnapshot baked = SNAPSHOT_CACHE.get(snapKey);
-        if (baked == null) {
-            GeoState state = LIVE_STATES.computeIfAbsent(new RegionKey(geoSeed, rx, rz, p), GeoState::new);
-            state.advanceTo(bucketTick, SNAPSHOT_CACHE);
-            baked = SNAPSHOT_CACHE.get(snapKey);
-        }
-        return baked;
+        CompiledTerrainParams p = terrainParams();
+        CompiledResourceRule[] rules = resourceRules();
+        double geoTime = p.creationTicks() + Math.max(0, civStep) * CREATION_TICKS_PER_CIV_STEP;
+        return areaCoords.parallelStream()
+                .map(c -> getOrComputeArea(geoSeed, c[0], c[1], geoTime, p, rules))
+                .toList();
     }
 
-    private static BiomeBand classifyBiome(float h, float f, float t, float m) {
-        if (h < -0.10f) {
-            return BiomeBand.OCEAN;
-        }
-        if (h < -0.02f) {
-            return BiomeBand.COAST;
-        }
-        if (h > 0.36f && t > 0.12f) {
-            return BiomeBand.VOLCANIC;
-        }
-        if (h > 0.26f) {
-            return (t < -0.16f && m > 0.44f) ? BiomeBand.ICE_CAVES : BiomeBand.MOUNTAINS;
-        }
-        if (t < -0.22f) {
-            return m > 0.48f ? BiomeBand.ICE_CAVES : BiomeBand.TUNDRA;
-        }
-        if (t < -0.04f && m > 0.42f) {
-            return BiomeBand.TAIGA;
-        }
-        if (h < 0.08f && m > 0.62f && t > 0.02f) {
-            return BiomeBand.SWAMP;
-        }
-        if (f > 3.2f) {
-            return BiomeBand.PLAINS;
-        }
-        if (t > 0.18f && m < 0.36f) {
-            return BiomeBand.DESERT;
-        }
-        if (m < 0.44f) {
-            return BiomeBand.STEPPE;
-        }
-        if (m > 0.54f) {
-            return BiomeBand.FOREST;
-        }
-        return BiomeBand.PLAINS;
+    public static AreaField getOrComputeArea(
+            long geoSeed,
+            int areaX,
+            int areaZ,
+            double geoTime
+    ) {
+        return getOrComputeArea(geoSeed, areaX, areaZ, geoTime, terrainParams(), resourceRules());
     }
 
-    private static double valueFbm(long seed, double x, double z, TerrainParams p) {
-        double val = 0.0;
-        double amp = p.fbmBaseAmp();
-        double freq = 1.0;
-        int octaves = p.fbmOctaves();
-        double lacunarity = p.fbmLacunarity();
-        double gain = p.fbmGain();
-        for (int o = 0; o < octaves; o++) {
-            val += valueNoise(seed + o * 1013L, x * freq, z * freq) * amp;
-            freq *= lacunarity;
-            amp *= gain;
-        }
-        return val;
+    public static AreaField getOrComputeArea(
+            long geoSeed,
+            int areaX,
+            int areaZ,
+            double geoTime,
+            CompiledTerrainParams p,
+            CompiledResourceRule[] rules
+    ) {
+        long quantizedTime = Math.round(geoTime * 10_000.0); // 10 年一档 (1e-4)
+        AreaKey key = new AreaKey(geoSeed, areaX, areaZ, quantizedTime);
+        return AREA_CACHE.computeIfAbsent(
+                key,
+                k -> backend.computeArea(geoSeed, areaX, areaZ, geoTime, p, rules)
+        );
     }
 
-    private static double valueNoise(long seed, double x, double z) {
+    /** 将指定 Area 周围 3x3 板块晶胞打包为连续 float[]，可直接上传 GPU SSBO */
+    public static float[] packPlatesForGpu(
+            long geoSeed,
+            int areaX,
+            int areaZ,
+            double geoTime,
+            CompiledTerrainParams p
+    ) {
+        double midX = (areaX + 0.5) * AREA_SIZE;
+        double midZ = (areaZ + 0.5) * AREA_SIZE;
+        double qMidX = warpX(geoSeed, midX, midZ, p);
+        double qMidZ = warpZ(geoSeed, midX, midZ, p);
+        int basePx = (int) Math.floor(qMidX / p.plateCellChunks());
+        int basePz = (int) Math.floor(qMidZ / p.plateCellChunks());
+
+        float[] packed = new float[9 * PLATE_STRIDE];
+        int out = 0;
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                double[] state = samplePlateState(geoSeed, basePx + dx, basePz + dz, geoTime, p);
+                for (int k = 0; k < PLATE_STRIDE; k++) {
+                    packed[out++] = (float) state[k];
+                }
+            }
+        }
+        return packed;
+    }
+
+    private static CompiledResourceRule[] compileResources(ResourceConfig cfg) {
+        List<ResourceConfig.ResourceEntry> entries = cfg.resources;
+        int count = entries.size();
+        Map<String, Integer> indexById = new HashMap<>(count * 2);
+        String[] normIds = new String[count];
+        for (int i = 0; i < count; i++) {
+            String normId = entries.get(i).id.trim().toUpperCase(Locale.ROOT);
+            normIds[i] = normId;
+            indexById.put(normId, i);
+        }
+
+        BiomeBand[] bands = BiomeBand.values();
+        CompiledResourceRule[] compiled = new CompiledResourceRule[count];
+        for (int i = 0; i < count; i++) {
+            ResourceConfig.ResourceEntry e = entries.get(i);
+            float[] weights = new float[bands.length];
+            for (Map.Entry<String, Double> bw : e.biomeWeights.entrySet()) {
+                String key = bw.getKey().trim().toUpperCase(Locale.ROOT);
+                for (int b = 0; b < bands.length; b++) {
+                    if (bands[b].name().equals(key)) {
+                        weights[b] = bw.getValue().floatValue();
+                        break;
+                    }
+                }
+            }
+
+            long companionMask = 0L;
+            if (e.requiredCompanions != null) {
+                for (String comp : e.requiredCompanions) {
+                    Integer idx = indexById.get(comp.trim().toUpperCase(Locale.ROOT));
+                    if (idx != null) {
+                        companionMask |= (1L << idx);
+                    }
+                }
+            }
+
+            long ruleSalt = mix64(normIds[i].hashCode() * 0x9E3779B97F4A7C15L ^ (i * 0xBF58476D1CE4E5B9L));
+            compiled[i] = new CompiledResourceRule(
+                    i,
+                    1L << i,
+                    normIds[i],
+                    weights,
+                    e.minFormationTick,
+                    e.maxFormationTick,
+                    e.minElevMilli,
+                    e.maxElevMilli,
+                    e.minDepthMeters,
+                    e.maxDepthMeters,
+                    companionMask,
+                    e.companionRadiusChunks,
+                    e.meanScaleChunks,
+                    e.scaleSpreadRatio,
+                    e.scatterMode,
+                    e.density,
+                    ruleSalt
+            );
+        }
+        return compiled;
+    }
+
+    private static AreaField computeAreaCpu(
+            long geoSeed,
+            int areaX,
+            int areaZ,
+            double geoTime,
+            CompiledTerrainParams p,
+            CompiledResourceRule[] rules
+    ) {
+        int[] elevMilli = new int[AREA_CELL_COUNT];
+        float[] temp = new float[AREA_CELL_COUNT];
+        float[] moisture = new float[AREA_CELL_COUNT];
+        byte[] biomes = new byte[AREA_CELL_COUNT];
+        float[] tectonicBandBuf = new float[AREA_CELL_COUNT];
+        float[] shearRelBuf = new float[AREA_CELL_COUNT];
+
+        int cell = p.plateCellChunks();
+        int originX = areaX * AREA_SIZE;
+        int originZ = areaZ * AREA_SIZE;
+        double midX = originX + AREA_SIZE * 0.5;
+        double midZ = originZ + AREA_SIZE * 0.5;
+        int basePx = (int) Math.floor(warpX(geoSeed, midX, midZ, p) / cell);
+        int basePz = (int) Math.floor(warpZ(geoSeed, midX, midZ, p) / cell);
+
+        double[][] plates = new double[9][];
+        int pIdx = 0;
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                plates[pIdx++] = samplePlateState(geoSeed, basePx + dx, basePz + dz, geoTime, p);
+            }
+        }
+
+        double bw = p.boundaryWidthChunks();
+        double erosionDecay = Math.exp(-p.erosionRatePerTick() * geoTime);
+        double softScale = p.softScaleChunks();
+        double[] dists = new double[9];
+        double[] weights = new double[9];
+
+        // 阶段 A：9 板块连续权重融合（消除次近板块切换弧痕）
+        for (int lz = 0; lz < AREA_SIZE; lz++) {
+            double wz = originZ + lz + 0.5;
+            int row = lz << 6;
+            for (int lx = 0; lx < AREA_SIZE; lx++) {
+                double wx = originX + lx + 0.5;
+                double qx = warpX(geoSeed, wx, wz, p);
+                double qz = warpZ(geoSeed, wx, wz, p);
+
+                double minDist = Double.POSITIVE_INFINITY;
+                for (int i = 0; i < 9; i++) {
+                    double d = Math.hypot(qx - plates[i][0], qz - plates[i][1]);
+                    dists[i] = d;
+                    if (d < minDist) {
+                        minDist = d;
+                    }
+                }
+
+                double wSum = 0.0;
+                for (int i = 0; i < 9; i++) {
+                    double w = Math.exp(-(dists[i] - minDist) / softScale);
+                    weights[i] = w;
+                    wSum += w;
+                }
+
+                double crustElev = 0.0;
+                double contRatio = 0.0;
+                for (int i = 0; i < 9; i++) {
+                    double nw = weights[i] / wSum;
+                    crustElev += nw * plates[i][4];
+                    contRatio += nw * plates[i][5];
+                }
+
+                double tectonicDelta = 0.0;
+                double band = 0.0;
+                double shearRelMax = 0.0;
+                double minPairBoundary = Double.POSITIVE_INFINITY;
+
+                for (int i = 0; i < 9; i++) {
+                    double wi = weights[i] / wSum;
+                    if (wi < 1e-3) {
+                        continue;
+                    }
+                    for (int j = i + 1; j < 9; j++) {
+                        double wj = weights[j] / wSum;
+                        double pairPresence = 4.0 * wi * wj;
+                        if (pairPresence < 1e-3) {
+                            continue;
+                        }
+                        double pairDist = Math.abs(dists[j] - dists[i]) * 0.5;
+                        if (pairDist < minPairBoundary) {
+                            minPairBoundary = pairDist;
+                        }
+                        double pairBand = Math.exp(-(pairDist * pairDist) / (2.0 * bw * bw)) * pairPresence;
+                        if (pairBand < 1e-4) {
+                            continue;
+                        }
+
+                        double nx = plates[j][0] - plates[i][0];
+                        double nz = plates[j][1] - plates[i][1];
+                        double nLen = Math.max(1e-6, Math.hypot(nx, nz));
+                        nx /= nLen;
+                        nz /= nLen;
+
+                        double normSpeed = Math.max(1e-6, p.plateDriftChunksPerTick());
+                        double rvx = (plates[i][2] - plates[j][2]) / normSpeed;
+                        double rvz = (plates[i][3] - plates[j][3]) / normSpeed;
+                        double normalRel = rvx * nx + rvz * nz;
+                        double shearRel = Math.abs(rvx * nz - rvz * nx);
+
+                        double delta;
+                        if (normalRel >= 0.0) {
+                            double bothCont = plates[i][5] * plates[j][5];
+                            double mult = 0.90 + 0.35 * bothCont;
+                            delta = pairBand * normalRel * p.convergenceUplift() * mult;
+                        } else {
+                            delta = pairBand * normalRel * p.divergenceRift();
+                        }
+                        delta += pairBand * shearRel * p.transformShearRidge();
+
+                        tectonicDelta += delta;
+                        if (pairBand > band) {
+                            band = pairBand;
+                        }
+                        if (shearRel * pairPresence > shearRelMax) {
+                            shearRelMax = shearRel * pairPresence;
+                        }
+                    }
+                }
+
+                double baseDetailAmp = p.oceanicReliefAmp()
+                        + (p.continentalReliefAmp() - p.oceanicReliefAmp()) * contRatio;
+                double bandDetailAmp = p.oceanicBandReliefAmp()
+                        + (p.continentalBandReliefAmp() - p.oceanicBandReliefAmp()) * contRatio;
+                double detailAmp = baseDetailAmp + band * bandDetailAmp;
+
+                double reliefDetail = (
+                        valueNoise2D(geoSeed ^ 0x7E11F1L, wx * p.reliefBaseFreq(), wz * p.reliefBaseFreq()) * 0.65
+                                + valueNoise2D(geoSeed ^ 0x7E11F2L, wx * p.reliefDetailFreq(), wz * p.reliefDetailFreq()) * 0.35
+                ) * detailAmp;
+
+                double h = Math.clamp(crustElev + tectonicDelta * erosionDecay + reliefDetail, -1.0, 1.2);
+                double latFactor = Math.cos(wz / WorldScaleConstants.LANDY_CHUNKS * Math.PI);
+                float t = (float) Math.clamp(
+                        latFactor * 0.55 - Math.max(0.0, h - p.seaLevelElev()) * 0.85,
+                        -1.0,
+                        1.0
+                );
+                double distToCoast = contRatio * Math.min(1.0, minPairBoundary / (bw * 3.0));
+                float m = (float) Math.clamp(
+                        0.72 - 0.36 * distToCoast - Math.max(0.0, tectonicDelta) * 0.22,
+                        0.0,
+                        1.0
+                );
+
+                int idx = row | lx;
+                elevMilli[idx] = (int) Math.round(h * 1000.0);
+                temp[idx] = t;
+                moisture[idx] = m;
+                biomes[idx] = (byte) classifyBiome(h, t, m, p.seaLevelElev()).ordinal();
+                tectonicBandBuf[idx] = (float) band;
+                shearRelBuf[idx] = (float) shearRelMax;
+            }
+        }
+
+        // 阶段 B：两遍资源生成（第一遍基础资源，第二遍伴生检测过滤）
+        long[] baseMasks = new long[AREA_CELL_COUNT];
+        long[] finalMasks = new long[AREA_CELL_COUNT];
+        short[] primaryRuleIndex = new short[AREA_CELL_COUNT];
+        short[] depthMeters = new short[AREA_CELL_COUNT];
+        float[] resourceRichness = new float[AREA_CELL_COUNT];
+        for (int i = 0; i < AREA_CELL_COUNT; i++) {
+            primaryRuleIndex[i] = -1;
+        }
+
+        for (int lz = 0; lz < AREA_SIZE; lz++) {
+            int wz = originZ + lz;
+            int row = lz << 6;
+            for (int lx = 0; lx < AREA_SIZE; lx++) {
+                int wx = originX + lx;
+                int idx = row | lx;
+                int elev = elevMilli[idx];
+                int biomeOrd = biomes[idx] & 0xFF;
+                double band = tectonicBandBuf[idx];
+                double shear = shearRelBuf[idx];
+
+                long mask = 0L;
+                double bestScore = 0.0;
+                short bestRule = -1;
+                short bestDepth = 0;
+
+                for (CompiledResourceRule rule : rules) {
+                    if (rule.requiredCompanionMask() != 0L) {
+                        continue;
+                    }
+                    float bwWeight = rule.biomeWeights()[biomeOrd];
+                    if (bwWeight <= 0.0f || !rule.matchesTimeAndElev(geoTime, elev)) {
+                        continue;
+                    }
+                    double strength = sampleScatterStrength(geoSeed, rule, wx, wz, elev, band, shear);
+                    if (strength <= 0.0) {
+                        continue;
+                    }
+                    mask |= rule.bit();
+                    double score = strength * bwWeight;
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestRule = (short) rule.index();
+                        bestDepth = sampleDepthMeters(geoSeed, rule, wx, wz);
+                    }
+                }
+
+                baseMasks[idx] = mask;
+                finalMasks[idx] = mask;
+                primaryRuleIndex[idx] = bestRule;
+                depthMeters[idx] = bestDepth;
+                resourceRichness[idx] = (float) Math.clamp(bestScore, 0.0, 1.0);
+            }
+        }
+
+        for (int lz = 0; lz < AREA_SIZE; lz++) {
+            int wz = originZ + lz;
+            int row = lz << 6;
+            for (int lx = 0; lx < AREA_SIZE; lx++) {
+                int wx = originX + lx;
+                int idx = row | lx;
+                int elev = elevMilli[idx];
+                int biomeOrd = biomes[idx] & 0xFF;
+                double band = tectonicBandBuf[idx];
+                double shear = shearRelBuf[idx];
+
+                long updatedMask = finalMasks[idx];
+                double bestScore = resourceRichness[idx];
+                short bestRule = primaryRuleIndex[idx];
+                short bestDepth = depthMeters[idx];
+
+                for (CompiledResourceRule rule : rules) {
+                    long reqMask = rule.requiredCompanionMask();
+                    if (reqMask == 0L) {
+                        continue;
+                    }
+                    float bwWeight = rule.biomeWeights()[biomeOrd];
+                    if (bwWeight <= 0.0f || !rule.matchesTimeAndElev(geoTime, elev)) {
+                        continue;
+                    }
+                    long nearbyMask = computeCompanionMask(baseMasks, lx, lz, rule.companionRadiusChunks());
+                    if ((nearbyMask & reqMask) != reqMask) {
+                        continue;
+                    }
+                    double strength = sampleScatterStrength(geoSeed, rule, wx, wz, elev, band, shear);
+                    if (strength <= 0.0) {
+                        continue;
+                    }
+                    updatedMask |= rule.bit();
+                    double score = strength * bwWeight;
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestRule = (short) rule.index();
+                        bestDepth = sampleDepthMeters(geoSeed, rule, wx, wz);
+                    }
+                }
+
+                finalMasks[idx] = updatedMask;
+                primaryRuleIndex[idx] = bestRule;
+                depthMeters[idx] = bestDepth;
+                resourceRichness[idx] = (float) Math.clamp(bestScore, 0.0, 1.0);
+            }
+        }
+
+        return new AreaField(
+                areaX,
+                areaZ,
+                elevMilli,
+                temp,
+                moisture,
+                biomes,
+                finalMasks,
+                primaryRuleIndex,
+                depthMeters,
+                resourceRichness
+        );
+    }
+
+    private static double warpX(long geoSeed, double wx, double wz, CompiledTerrainParams p) {
+        return wx
+                + valueNoise2D(geoSeed ^ 0x51A7E1L, wx * p.warpFreq(), wz * p.warpFreq()) * p.warpAmpChunks()
+                + valueNoise2D(geoSeed ^ 0x51A7E2L, wx * p.warpDetailFreq(), wz * p.warpDetailFreq())
+                * p.warpDetailAmpChunks();
+    }
+
+    private static double warpZ(long geoSeed, double wx, double wz, CompiledTerrainParams p) {
+        return wz
+                + valueNoise2D(geoSeed ^ 0x51A7E3L, wx * p.warpFreq() + 19.3, wz * p.warpFreq() - 11.7)
+                * p.warpAmpChunks()
+                + valueNoise2D(geoSeed ^ 0x51A7E4L, wx * p.warpDetailFreq() - 7.1, wz * p.warpDetailFreq() + 13.4)
+                * p.warpDetailAmpChunks();
+    }
+
+    private static double valueNoise2D(long seed, double x, double z) {
         int x0 = (int) Math.floor(x);
         int z0 = (int) Math.floor(z);
         double fx = x - x0;
@@ -431,17 +661,309 @@ public final class TerrainSimulator {
         fx = fx * fx * (3.0 - 2.0 * fx);
         fz = fz * fz * (3.0 - 2.0 * fz);
 
-        double n00 = hashUnit(seed, x0, z0);
-        double n10 = hashUnit(seed, x0 + 1, z0);
-        double n01 = hashUnit(seed, x0, z0 + 1);
-        double n11 = hashUnit(seed, x0 + 1, z0 + 1);
+        double n00 = unit01(mix64(seed ^ (x0 * 0x9E3779B97F4A7C15L) ^ (z0 * 0xBF58476D1CE4E5B9L))) * 2.0 - 1.0;
+        double n10 = unit01(mix64(seed ^ ((x0 + 1) * 0x9E3779B97F4A7C15L) ^ (z0 * 0xBF58476D1CE4E5B9L))) * 2.0 - 1.0;
+        double n01 = unit01(mix64(seed ^ (x0 * 0x9E3779B97F4A7C15L) ^ ((z0 + 1) * 0xBF58476D1CE4E5B9L))) * 2.0 - 1.0;
+        double n11 = unit01(mix64(seed ^ ((x0 + 1) * 0x9E3779B97F4A7C15L) ^ ((z0 + 1) * 0xBF58476D1CE4E5B9L))) * 2.0 - 1.0;
+
         double nx0 = n00 + (n10 - n00) * fx;
         double nx1 = n01 + (n11 - n01) * fx;
         return nx0 + (nx1 - nx0) * fz;
     }
 
-    private static double hashUnit(long seed, int x, int z) {
-        long h = SeedUtils.mix64(seed ^ (x * 0x9E3779B97F4A7C15L) ^ (z * 0xBF58476D1CE4E5B9L));
-        return ((h >>> 11) * (1.0 / (1L << 53))) * 2.0 - 1.0;
+    private static long computeCompanionMask(
+            long[] baseMasks,
+            int lx,
+            int lz,
+            int radiusChunks
+    ) {
+        int x0 = Math.max(0, lx - radiusChunks);
+        int x1 = Math.min(AREA_SIZE - 1, lx + radiusChunks);
+        int z0 = Math.max(0, lz - radiusChunks);
+        int z1 = Math.min(AREA_SIZE - 1, lz + radiusChunks);
+        long mask = 0L;
+        for (int z = z0; z <= z1; z++) {
+            int row = z << 6;
+            for (int x = x0; x <= x1; x++) {
+                mask |= baseMasks[row | x];
+            }
+        }
+        return mask;
+    }
+
+    private static double sampleScatterStrength(
+            long geoSeed,
+            CompiledResourceRule rule,
+            int worldChunkX,
+            int worldChunkZ,
+            int elevMilli,
+            double tectonicBand,
+            double shearRel
+    ) {
+        double density = rule.density();
+        if (density <= 0.0) {
+            return 0.0;
+        }
+        long baseSeed = geoSeed ^ rule.ruleSalt();
+
+        return switch (rule.scatterMode()) {
+            case UNIFORM -> sampleUniform(baseSeed, worldChunkX, worldChunkZ, density);
+            case CLUSTER -> sampleCluster(
+                    baseSeed,
+                    worldChunkX,
+                    worldChunkZ,
+                    rule.meanScaleChunks(),
+                    rule.scaleSpreadRatio(),
+                    density
+            );
+            case VEIN -> sampleVein(
+                    baseSeed,
+                    worldChunkX,
+                    worldChunkZ,
+                    rule.meanScaleChunks(),
+                    rule.scaleSpreadRatio(),
+                    density,
+                    tectonicBand,
+                    shearRel
+            );
+            case STRATA -> sampleStrata(
+                    baseSeed,
+                    worldChunkX,
+                    worldChunkZ,
+                    elevMilli,
+                    rule.minElevMilli(),
+                    rule.maxElevMilli(),
+                    rule.meanScaleChunks(),
+                    density
+            );
+        };
+    }
+
+    private static double sampleUniform(long seed, int wx, int wz, double density) {
+        long h = mix64(
+                seed ^ (wx * 0x9E3779B97F4A7C15L) ^ (wz * 0xBF58476D1CE4E5B9L) ^ 0x11A3L
+        );
+        double roll = unit01(h);
+        if (roll >= density) {
+            return 0.0;
+        }
+        return Math.clamp(1.0 - (roll / density) * 0.55, 0.25, 1.0);
+    }
+
+    private static double sampleCluster(
+            long seed,
+            int wx,
+            int wz,
+            double meanScaleChunks,
+            double spreadRatio,
+            double density
+    ) {
+        int cellSpan = Math.max(4, (int) Math.round(meanScaleChunks * 3.0));
+        int baseCx = Math.floorDiv(wx, cellSpan);
+        int baseCz = Math.floorDiv(wz, cellSpan);
+        double best = 0.0;
+
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                int cx = baseCx + dx;
+                int cz = baseCz + dz;
+                long cellHash = mix64(
+                        seed ^ (cx * 0x9E3779B97F4A7C15L) ^ (cz * 0xBF58476D1CE4E5B9L) ^ 0x22B4L
+                );
+                if (unit01(cellHash) >= density) {
+                    continue;
+                }
+                double centerX = (cx + 0.15 + 0.70 * unit01(mix64(cellHash ^ 0x1L))) * cellSpan;
+                double centerZ = (cz + 0.15 + 0.70 * unit01(mix64(cellHash ^ 0x2L))) * cellSpan;
+                double radius = Math.max(
+                        1.0,
+                        sampleScaleAroundMean(cellHash ^ 0x3L, meanScaleChunks, spreadRatio)
+                );
+                double dist = Math.hypot(wx - centerX, wz - centerZ);
+                if (dist >= radius) {
+                    continue;
+                }
+                double t = 1.0 - (dist / radius);
+                double smooth = t * t * (3.0 - 2.0 * t);
+                if (smooth > best) {
+                    best = smooth;
+                }
+            }
+        }
+        return best;
+    }
+
+    private static double sampleVein(
+            long seed,
+            int wx,
+            int wz,
+            double meanScaleChunks,
+            double spreadRatio,
+            double density,
+            double tectonicBand,
+            double shearRel
+    ) {
+        double width = Math.max(1.0, sampleScaleAroundMean(seed ^ 0x33C5L, meanScaleChunks, spreadRatio));
+        double length = width * 4.5;
+        int cellSpan = Math.max(8, (int) Math.round(length * 1.4));
+        int baseCx = Math.floorDiv(wx, cellSpan);
+        int baseCz = Math.floorDiv(wz, cellSpan);
+        double tectonicBoost = 0.55 + 0.45 * tectonicBand + Math.min(0.25, shearRel * 0.30);
+        double effectiveChance = Math.min(1.0, density * tectonicBoost);
+        double best = 0.0;
+
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                int cx = baseCx + dx;
+                int cz = baseCz + dz;
+                long h = mix64(
+                        seed ^ (cx * 0x9E3779B97F4A7C15L) ^ (cz * 0xBF58476D1CE4E5B9L) ^ 0x44D6L
+                );
+                if (unit01(h) >= effectiveChance) {
+                    continue;
+                }
+                double ox = (cx + 0.2 + 0.6 * unit01(mix64(h ^ 0x11L))) * cellSpan;
+                double oz = (cz + 0.2 + 0.6 * unit01(mix64(h ^ 0x12L))) * cellSpan;
+                double theta = unit01(mix64(h ^ 0x13L)) * Math.PI;
+                double cos = Math.cos(theta);
+                double sin = Math.sin(theta);
+
+                double rx = wx - ox;
+                double rz = wz - oz;
+                double along = rx * cos + rz * sin;
+                if (Math.abs(along) >= length * 0.5) {
+                    continue;
+                }
+                double bend = Math.sin(along / Math.max(2.0, width * 1.6)) * width * 0.45;
+                double across = Math.abs(-rx * sin + rz * cos - bend);
+                if (across >= width) {
+                    continue;
+                }
+                double acrossFalloff = 1.0 - (across / width);
+                double alongFalloff = 1.0 - (Math.abs(along) / (length * 0.5));
+                double score = Math.clamp(
+                        acrossFalloff * (0.45 + 0.55 * alongFalloff) * tectonicBoost,
+                        0.0,
+                        1.0
+                );
+                if (score > best) {
+                    best = score;
+                }
+            }
+        }
+        return best;
+    }
+
+    private static double sampleStrata(
+            long seed,
+            int wx,
+            int wz,
+            int elevMilli,
+            int minElevMilli,
+            int maxElevMilli,
+            double meanScaleChunks,
+            double density
+    ) {
+        double elevSpan = Math.max(1.0, maxElevMilli - minElevMilli);
+        double normElev = (elevMilli - minElevMilli) / elevSpan;
+        double waveScale = Math.max(4.0, meanScaleChunks * 4.0);
+        double warp = Math.sin(
+                (wx * 0.73 + wz * 0.41) / waveScale + unit01(seed ^ 0x55E7L) * Math.PI * 2.0
+        ) * 0.08;
+        double layerCoord = Math.clamp(normElev + warp, 0.0, 1.0);
+
+        double bandPhase = Math.sin(layerCoord * Math.PI * 3.0) * 0.5 + 0.5;
+        double threshold = 1.0 - density;
+        if (bandPhase <= threshold) {
+            return 0.0;
+        }
+        return Math.clamp((bandPhase - threshold) / Math.max(1e-4, density), 0.15, 1.0);
+    }
+
+    private static double sampleScaleAroundMean(long seed, double meanScale, double spreadRatio) {
+        double u1 = unit01(mix64(seed ^ 0xA24BAED4963EE407L));
+        double u2 = unit01(mix64(seed ^ 0x9FB21C651E98DF25L));
+        double centered = (u1 + u2) - 1.0;
+        return Math.max(0.5, meanScale * (1.0 + centered * spreadRatio));
+    }
+
+    private static short sampleDepthMeters(long geoSeed, CompiledResourceRule rule, int wx, int wz) {
+        int minD = rule.minDepthMeters();
+        int maxD = rule.maxDepthMeters();
+        if (maxD <= minD) {
+            return (short) minD;
+        }
+        long h = mix64(
+                geoSeed ^ rule.ruleSalt() ^ (wx * 0xD1B54A32D192ED03L) ^ (wz * 0x94D049BB133111EBL)
+        );
+        return (short) (minD + (int) Math.floor(unit01(h) * (maxD - minD + 1)));
+    }
+
+    private static double[] samplePlateState(
+            long geoSeed,
+            int px,
+            int pz,
+            double geoTime,
+            CompiledTerrainParams p
+    ) {
+        long h = mix64(geoSeed ^ (px * 0x9E3779B97F4A7C15L) ^ (pz * 0xBF58476D1CE4E5B9L));
+        double halfMargin = (1.0 - p.plateJitter()) * 0.5;
+        double x0 = (px + halfMargin + unit01(h) * p.plateJitter()) * p.plateCellChunks();
+        double z0 = (pz + halfMargin + unit01(mix64(h ^ 0x11L)) * p.plateJitter()) * p.plateCellChunks();
+
+        double angle = unit01(mix64(h ^ 0x22L)) * Math.PI * 2.0;
+        double speed = p.plateDriftChunksPerTick() * (0.4 + 1.2 * unit01(mix64(h ^ 0x33L)));
+        double vx = Math.cos(angle) * speed;
+        double vz = Math.sin(angle) * speed;
+
+        boolean continental = unit01(mix64(h ^ 0x44L)) < p.continentalRatio();
+        double baseElev = continental ? p.continentalBaseElev() : p.oceanicBaseElev();
+
+        return new double[]{
+                x0 + vx * geoTime,
+                z0 + vz * geoTime,
+                vx,
+                vz,
+                baseElev,
+                continental ? 1.0 : 0.0
+        };
+    }
+
+    private static BiomeBand classifyBiome(double h, float t, float m, double seaLevel) {
+        if (h < seaLevel - 0.10) {
+            return BiomeBand.OCEAN;
+        }
+        if (h < seaLevel) {
+            return BiomeBand.COAST;
+        }
+        if (h > 0.36) {
+            return t < -0.14f ? BiomeBand.TUNDRA : BiomeBand.MOUNTAINS;
+        }
+        if (t < -0.16f) {
+            return BiomeBand.TUNDRA;
+        }
+        if (t < -0.02f) {
+            return m > 0.46f ? BiomeBand.TAIGA : BiomeBand.STEPPE;
+        }
+        if (t > 0.10f && m < 0.44f) {
+            return BiomeBand.DESERT;
+        }
+        if (m < 0.47f) {
+            return BiomeBand.STEPPE;
+        }
+        if (m > 0.53f) {
+            return BiomeBand.FOREST;
+        }
+        return BiomeBand.PLAINS;
+    }
+
+    private static long mix64(long z) {
+        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+        return z ^ (z >>> 31);
+    }
+
+    private static double unit01(long hash) {
+        return (hash >>> 11) * (1.0 / (1L << 53));
     }
 }

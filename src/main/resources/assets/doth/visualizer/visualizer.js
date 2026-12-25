@@ -4,12 +4,65 @@ const gridCanvas = document.getElementById('gridCanvas');
 const mapCtx = mapCanvas.getContext('2d', { alpha: false });
 const gridCtx = gridCanvas.getContext('2d');
 const hoverInfo = document.getElementById('hoverInfo');
+const chroniclePanel = document.getElementById('chroniclePanel');
+const toggleChronicleBtn = document.getElementById('toggleChronicle');
 
 const TILE_SAMPLES = 64;
-const MIN_ZOOM = 1.5;
-const MAX_ZOOM = 28;
+const MIN_ZOOM = 0.02;
+const MAX_ZOOM = 64;
+const YEARS_PER_STEP = 10;
+const POLZE_PER_LEIR = 64;
 
-let layer = 'polity';
+const POLITY_TIER_LABELS = {
+    SETTLEMENT: '聚落',
+    CITY_STATE: '城邦',
+    STATE: '国家',
+    LEAGUE: '城邦联盟'
+};
+
+const CULTURE_TIER_LABELS = {
+    LOCAL_CULTURE: '原生文化',
+    NATION_PEOPLE: '民族'
+};
+
+const EVENT_LABELS = {
+    CITY_STATE_FORMED: '城邦建立',
+    STATE_FORMED: '国家统一',
+    LEAGUE_FORMED: '联盟缔结',
+    NATION_PEOPLE_EMERGED: '民族凝聚',
+    GOD_DEMON_RITUAL: '神魔改地',
+    EPOCHAL_COLLAPSE: '历史级凋亡',
+    EPOCHAL_CLIMATE_SHIFT: '历史级剧变'
+};
+
+function clamp(v, min, max) {
+    return Math.max(min, Math.min(max, v));
+}
+
+function formatStepLabel(step) {
+    const s = Math.max(0, Number(step) || 0);
+    return `第 ${s} 轮 · ${s * YEARS_PER_STEP} 年`;
+}
+
+function formatGameLength(chunks) {
+    const polze = Math.max(0, Math.abs(chunks));
+    if (polze < POLZE_PER_LEIR) {
+        return `${Math.round(polze)} polze`;
+    }
+    const leir = polze / POLZE_PER_LEIR;
+    return leir < 10 ? `${leir.toFixed(1)} leir` : `${Math.round(leir)} leir`;
+}
+
+function entryStepFromZoom() {
+    if (zoom < 0.06) return 64;
+    if (zoom < 0.12) return 32;
+    if (zoom < 0.24) return 16;
+    if (zoom < 0.45) return 8;
+    if (zoom < 0.9) return 4;
+    if (zoom < 1.6) return 2;
+    return 1;
+}
+
 let zoom = 3;
 let camX = 0;
 let camZ = 0;
@@ -27,28 +80,112 @@ const SITE_INFO = {
     3: { name: 'SUNKEN_ARCHIVE (海岸)', rgb: [255, 140, 210] }
 };
 
-const EVENT_LABELS = {
-    POLITY_RISE: '势力兴起',
-    POLITY_FALL: '势力凋亡',
-    FIGURE_RISE: '人物崛起',
-    FIGURE_FALL: '人物颓败',
-};
-
 const HYPSO_STOPS = [
-    { h: -420, rgb: [12, 34, 64] },    // 深海盆地
-    { h: -100, rgb: [26, 76, 126] },   // OCEAN 上界 (-0.10)
-    { h: -20,  rgb: [64, 146, 178] },  // COAST 上界 (-0.02)
-    { h: 0,    rgb: [214, 200, 148] }, // 海平面滩涂
-    { h: 90,   rgb: [104, 162, 86] },  // 低地平原
-    { h: 190,  rgb: [66, 126, 68] },   // 丘陵林地
-    { h: 260,  rgb: [168, 154, 106] }, // MOUNTAINS 下界 (+0.26)
-    { h: 380,  rgb: [132, 118, 110] }, // 裸岩山地
-    { h: 520,  rgb: [234, 240, 246] }, // 高山雪线
+    { h: -420, rgb: [10, 30, 72] },
+    { h: -160, rgb: [24, 76, 146] },
+    { h: -21,  rgb: [88, 174, 224] },
+    { h: -20,  rgb: [58, 138, 72] },
+    { h: 110,  rgb: [96, 158, 78] },
+    { h: 210,  rgb: [176, 138, 74] },
+    { h: 330,  rgb: [122, 86, 56] },
+    { h: 480,  rgb: [240, 244, 250] },
 ];
 
 const MAX_IN_FLIGHT = 6;
-let inFlightCount = 0;
+let requestEpoch = 0;
+const activeControllers = new Set();
 const fetchQueue = [];
+let globalBiomesMeta = null;
+let spawnRequestSeq = 0;
+
+function centerOnSpawn() {
+    const seed = document.getElementById('seed').value;
+    const seq = ++spawnRequestSeq;
+    return fetch(`/api/spawn?seed=${encodeURIComponent(seed)}`)
+        .then(r => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return r.json();
+        })
+        .then(pos => {
+            if (seq !== spawnRequestSeq) return;
+            camX = Number(pos.cx) || 0;
+            camZ = Number(pos.cz) || 0;
+            requestVisibleTiles();
+            scheduleDraw();
+            loadWorldSummary();
+        })
+        .catch(() => {
+            if (seq !== spawnRequestSeq) return;
+            requestVisibleTiles();
+            scheduleDraw();
+        });
+}
+
+function ensureBiomesMetaLoaded() {
+    if (globalBiomesMeta) return Promise.resolve(globalBiomesMeta);
+    return fetch('/api/meta')
+        .then(r => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return r.json();
+        })
+        .then(json => {
+            globalBiomesMeta = json.biomesMeta || [];
+            renderLegend();
+            scheduleDraw();
+            return globalBiomesMeta;
+        });
+}
+
+function escapeHtml(text) {
+    return String(text ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+
+function loadWorldSummary() {
+    if (!chroniclePanel.classList.contains('open')) return;
+    const seed = document.getElementById('seed').value;
+    const ox = Math.floor(camX) - 256;
+    const oz = Math.floor(camZ) - 256;
+    chroniclePanel.textContent = '正在读取世界摘要与编年史...';
+    fetch(`/api/world?seed=${encodeURIComponent(seed)}&ox=${ox}&oz=${oz}&span=512`)
+        .then(r => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return r.json();
+        })
+        .then(summary => {
+            const polities = Array.isArray(summary.polities) ? summary.polities : [];
+            const cultures = Array.isArray(summary.cultures) ? summary.cultures : [];
+            const chronicles = Array.isArray(summary.chronicles) ? summary.chronicles : [];
+
+            const polityItems = polities.slice(0, 12).map(p => {
+                const label = POLITY_TIER_LABELS[p.tier] || p.tier;
+                const radiusText = formatGameLength((p.influenceRadiusChunks || 0) * 2);
+                return `<li>[${escapeHtml(label)}] ${escapeHtml(p.polityId)}（聚落 ${p.activeSettlementCount} · 跨度 ${radiusText}）</li>`;
+            }).join('');
+
+            const cultureItems = cultures.slice(0, 12).map(c => {
+                const label = CULTURE_TIER_LABELS[c.tier] || c.tier;
+                return `<li>[${escapeHtml(label)}] ${escapeHtml(c.name)} ${escapeHtml(c.ipa)}</li>`;
+            }).join('');
+
+            const chronicleItems = chronicles.slice(0, 30).map(ch => {
+                const cat = EVENT_LABELS[ch.category] || ch.category;
+                return `<li>${ch.year}年 [${escapeHtml(cat)}] ${escapeHtml(ch.description)}</li>`;
+            }).join('');
+
+            chroniclePanel.innerHTML =
+                `<div><strong>创世</strong>：${summary.creationTicks} 轮（${(summary.creationYears / 1e8).toFixed(2)} 亿年）</div>`
+                + `<div><strong>文明</strong>：${summary.civilizationSteps} 轮（${summary.civilizationYears} 年）</div>`
+                + `<h4>文化与民族 (${cultures.length})</h4><ul>${cultureItems || '<li>暂无</li>'}</ul>`
+                + `<h4>政体层级 (${polities.length})</h4><ul>${polityItems || '<li>暂无</li>'}</ul>`
+                + `<h4>编年史 (${chronicles.length})</h4><ul>${chronicleItems || '<li>暂无重大事件</li>'}</ul>`;
+        })
+        .catch(err => {
+            chroniclePanel.textContent = `加载摘要失败: ${err.message}`;
+        });
+}
 
 function sampleHypsoColor(h) {
     if (h <= HYPSO_STOPS[0].h) return HYPSO_STOPS[0].rgb;
@@ -87,14 +224,16 @@ function ensureHeightmapCanvas(entry) {
 
     for (let y = 0; y < size; y++) {
         const row = y * size;
-        const upRow = Math.max(0, y - 1) * size;
-        const dnRow = Math.min(size - 1, y + 1) * size;
         for (let x = 0; x < size; x++) {
             const idx = row + x;
             const [r, g, b] = sampleHypsoColor(hGrid[idx]);
-            const dx = hGrid[row + Math.min(size - 1, x + 1)] - hGrid[row + Math.max(0, x - 1)];
-            const dy = hGrid[dnRow + x] - hGrid[upRow + x];
-            const shade = Math.max(0.68, Math.min(1.28, 1.0 - (dx + dy) * 0.0022));
+            const xL = Math.max(0, x - 1);
+            const xR = Math.min(size - 1, x + 1);
+            const yU = Math.max(0, y - 1);
+            const yD = Math.min(size - 1, y + 1);
+            const dx = (hGrid[row + xR] - hGrid[row + xL]) * (2 / (xR - xL));
+            const dy = (hGrid[yD * size + x] - hGrid[yU * size + x]) * (2 / (yD - yU));
+            const shade = clamp(1.0 - (dx + dy) * 0.0022, 0.68, 1.28);
 
             const p = idx * 4;
             out[p] = Math.min(255, Math.round(r * shade));
@@ -106,6 +245,13 @@ function ensureHeightmapCanvas(entry) {
     octx.putImageData(img, 0, 0);
     entry.heightCanvas = off;
     return off;
+}
+
+function isCivilizationEnabled() {
+    return document.getElementById('showSettlementRanges').checked
+        || document.getElementById('showCulture').checked
+        || document.getElementById('showRoads').checked
+        || document.getElementById('showSites').checked;
 }
 
 function drawHeightmapOverlay(ctx, entry, x0, z0, tileW, tileH) {
@@ -141,7 +287,7 @@ function drawRoadsOverlay(ctx, data, step, x0, z0, tileW, tileH) {
         const pts = road?.points;
         if (!Array.isArray(pts) || pts.length < 2) continue;
 
-        const vol = Math.max(0, Math.min(1, Number(road.volume ?? 0.6)));
+        const vol = clamp(Number(road.volume ?? 0.6), 0, 1);
         ctx.globalAlpha = 0.28 + vol * 0.72;
 
         ctx.beginPath();
@@ -172,24 +318,9 @@ function drawRoadsOverlay(ctx, data, step, x0, z0, tileW, tileH) {
     ctx.restore();
 }
 
-function renderEraFigures(figures) {
-    if (!Array.isArray(figures) || figures.length === 0) {
-        return '本纪元暂无关键人物记录';
-    }
-    return figures
-        .map((f) => `[${EVENT_LABELS[f.eventType] || f.eventType}] ${f.title} ${f.name}`)
-        .join('\n');
-}
-
 function hexToRgb(hex) {
     const v = parseInt(hex.slice(1), 16);
     return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
-}
-
-function styleSignature() {
-    const borders = document.getElementById('showBorders').checked ? 1 : 0;
-    const sites = document.getElementById('showSites').checked ? 1 : 0;
-    return `${layer}|${borders}|${sites}`;
 }
 
 function syncViewportSize() {
@@ -215,13 +346,19 @@ function scheduleDraw() {
     });
 }
 
+function onCivLayerChange() {
+    requestVisibleTiles();
+    scheduleDraw();
+}
+
 function pruneFarTiles(visibleCount) {
     const maxKeep = Math.max(600, visibleCount * 3);
     if (tileCache.size <= maxKeep) return;
     const candidates = [];
     for (const [key, entry] of tileCache.entries()) {
-        const cx = (entry.tx + 0.5) * TILE_SAMPLES;
-        const cz = (entry.tz + 0.5) * TILE_SAMPLES;
+        const span = entry.spanChunks ?? TILE_SAMPLES;
+        const cx = (entry.tx + 0.5) * span;
+        const cz = (entry.tz + 0.5) * span;
         candidates.push({ key, distSq: (cx - camX) ** 2 + (cz - camZ) ** 2 });
     }
     candidates.sort((a, b) => b.distSq - a.distSq);
@@ -230,21 +367,40 @@ function pruneFarTiles(visibleCount) {
     }
 }
 
+function cancelPendingFetches() {
+    requestEpoch++;
+    fetchQueue.length = 0;
+    for (const ctrl of activeControllers) {
+        ctrl.abort();
+    }
+    activeControllers.clear();
+}
+
+let activeStep = entryStepFromZoom();
+
 function pumpFetchQueue() {
-    while (inFlightCount < MAX_IN_FLIGHT && fetchQueue.length > 0) {
+    const epoch = requestEpoch;
+    while (activeControllers.size < MAX_IN_FLIGHT && fetchQueue.length > 0) {
         const job = fetchQueue.shift();
+        if (job.epoch !== epoch) {
+            continue;
+        }
         const existing = tileCache.get(job.key);
         if (!existing || existing.started) {
             continue;
         }
         existing.started = true;
-        inFlightCount++;
-        fetch(job.url)
+
+        const controller = new AbortController();
+        activeControllers.add(controller);
+
+        fetch(job.url, { signal: controller.signal })
             .then(r => {
                 if (!r.ok) throw new Error(`HTTP ${r.status}`);
                 return r.json();
             })
             .then(json => {
+                if (job.epoch !== requestEpoch) return;
                 existing.raw = json;
                 if (json.eraCount) {
                     const eraInput = document.getElementById('era');
@@ -254,8 +410,8 @@ function pumpFetchQueue() {
                     }
                     if (Number(eraInput.value) > Number(targetMax)) {
                         eraInput.value = targetMax;
-                        document.getElementById('eraVal').textContent = targetMax;
                     }
+                    document.getElementById('eraVal').textContent = formatStepLabel(eraInput.value);
                 }
                 if (!metaSnapshot) {
                     metaSnapshot = json;
@@ -268,12 +424,17 @@ function pumpFetchQueue() {
                 scheduleDraw();
             })
             .catch(err => {
+                if (err.name === 'AbortError' || job.epoch !== requestEpoch) {
+                    return;
+                }
                 tileCache.delete(job.key);
                 hoverInfo.textContent = `瓦片加载失败: ${err.message}`;
             })
             .finally(() => {
-                inFlightCount--;
-                pumpFetchQueue();
+                activeControllers.delete(controller);
+                if (job.epoch === requestEpoch) {
+                    pumpFetchQueue();
+                }
             });
     }
 }
@@ -281,28 +442,54 @@ function pumpFetchQueue() {
 function requestVisibleTiles() {
     const seed = document.getElementById('seed').value;
     const era = document.getElementById('era').value;
-    document.getElementById('eraVal').textContent = era;
+    document.getElementById('eraVal').textContent = formatStepLabel(era);
 
-    const minTx = Math.floor((camX - vpW / (2 * zoom)) / TILE_SAMPLES);
-    const maxTx = Math.floor((camX + vpW / (2 * zoom)) / TILE_SAMPLES);
-    const minTz = Math.floor((camZ - vpH / (2 * zoom)) / TILE_SAMPLES);
-    const maxTz = Math.floor((camZ + vpH / (2 * zoom)) / TILE_SAMPLES);
+    const step = entryStepFromZoom();
+    if (step !== activeStep) {
+        activeStep = step;
+        cancelPendingFetches();
+        for (const [k, v] of tileCache.entries()) {
+            if (!v.raw) {
+                tileCache.delete(k);
+            }
+        }
+    }
+
+    const civ = isCivilizationEnabled() ? 1 : 0;
+    const spanChunks = TILE_SAMPLES * step;
+
+    const minTx = Math.floor((camX - vpW / (2 * zoom)) / spanChunks);
+    const maxTx = Math.floor((camX + vpW / (2 * zoom)) / spanChunks);
+    const minTz = Math.floor((camZ - vpH / (2 * zoom)) / spanChunks);
+    const maxTz = Math.floor((camZ + vpH / (2 * zoom)) / spanChunks);
     const visibleCount = (maxTx - minTx + 1) * (maxTz - minTz + 1);
 
     const newJobs = [];
     for (let tz = minTz; tz <= maxTz; tz++) {
         for (let tx = minTx; tx <= maxTx; tx++) {
-            const key = `${seed}|${era}|${tx}|${tz}`;
-            if (tileCache.has(key)) continue;
+            const key = `${seed}|${era}|${step}|${civ}|${tx}|${tz}`;
+            const cached = tileCache.get(key);
+            if (cached && (cached.raw || cached.started)) continue;
 
-            const entry = { raw: null, canvas: null, builtSig: '', tx, tz, heightCanvas: null, started: false };
+            const entry = cached || {
+                raw: null,
+                canvas: null,
+                builtSig: '',
+                tx,
+                tz,
+                step,
+                spanChunks,
+                heightCanvas: null,
+                started: false
+            };
             tileCache.set(key, entry);
-            const cx = (tx + 0.5) * TILE_SAMPLES;
-            const cz = (tz + 0.5) * TILE_SAMPLES;
+            const cx = (tx + 0.5) * spanChunks;
+            const cz = (tz + 0.5) * spanChunks;
             newJobs.push({
                 key,
+                epoch: requestEpoch,
                 distSq: (cx - camX) ** 2 + (cz - camZ) ** 2,
-                url: `/api/chunks?seed=${encodeURIComponent(seed)}&ox=${tx * TILE_SAMPLES}&oz=${tz * TILE_SAMPLES}&size=${TILE_SAMPLES}&era=${era}`
+                url: `/api/chunks?seed=${encodeURIComponent(seed)}&ox=${tx * spanChunks}&oz=${tz * spanChunks}&size=${TILE_SAMPLES}&step=${step}&era=${era}&meta=0&civ=${civ}`
             });
         }
     }
@@ -312,22 +499,31 @@ function requestVisibleTiles() {
     pruneFarTiles(visibleCount);
 }
 
-function pixelKeyAt(snapshot, i) {
-    if (layer === 'biome') return `B:${snapshot.b[i]}`;
-    if (layer === 'culture') return snapshot.c[i] >= 0 ? `C:${snapshot.cultures[snapshot.c[i]].id}` : '';
-    return snapshot.p[i] >= 0 ? `P:${snapshot.polities[snapshot.p[i]].id}` : '';
-}
-
 function styleSignature() {
+    const biome = document.getElementById('showBiome').checked ? 1 : 0;
+    const territory = document.getElementById('showSettlementRanges').checked ? 1 : 0;
+    const culture = document.getElementById('showCulture').checked ? 1 : 0;
     const borders = document.getElementById('showBorders').checked ? 1 : 0;
     const sites = document.getElementById('showSites').checked ? 1 : 0;
-    const contours = document.getElementById('showContours').checked ? 1 : 0;
-    return `${layer}|${borders}|${sites}|${contours}`;
+    return `${biome}|${territory}|${culture}|${borders}|${sites}`;
+}
+
+function pixelKeyAt(snapshot, i) {
+    if (document.getElementById('showSettlementRanges').checked) {
+        return snapshot.p[i] >= 0 ? `P:${snapshot.polities[snapshot.p[i]].id}` : '';
+    }
+    if (document.getElementById('showCulture').checked) {
+        return snapshot.c[i] >= 0 ? `C:${snapshot.cultures[snapshot.c[i]].id}` : '';
+    }
+    if (document.getElementById('showBiome').checked) {
+        return `B:${snapshot.b[i]}`;
+    }
+    return '';
 }
 
 function ensureTileCanvas(entry) {
     const sig = styleSignature();
-    if (!entry.raw || entry.builtSig === sig) return entry.canvas;
+    if (!entry.raw || !globalBiomesMeta || entry.builtSig === sig) return entry.canvas;
 
     const snapshot = entry.raw;
     const size = snapshot.size;
@@ -338,49 +534,50 @@ function ensureTileCanvas(entry) {
     const img = ctx.createImageData(size, size);
     const buf = img.data;
 
+    const showBiome = document.getElementById('showBiome').checked;
+    const showTerritory = document.getElementById('showSettlementRanges').checked;
+    const showCulture = document.getElementById('showCulture').checked;
     const showBorders = document.getElementById('showBorders').checked;
     const showSites = document.getElementById('showSites').checked;
-    const showContours = document.getElementById('showContours').checked;
-    const biomeRgb = snapshot.biomesMeta.map(b => hexToRgb(b.color));
+    const biomeRgb = globalBiomesMeta.map(b => hexToRgb(b.color));
     const cultureRgb = snapshot.cultures.map(x => hexToRgb(x.color));
     const polityRgb = snapshot.polities.map(x => hexToRgb(x.color));
 
     for (let dz = 0; dz < size; dz++) {
         for (let dx = 0; dx < size; dx++) {
             const i = dz * size + dx;
-            const bRgb = biomeRgb[snapshot.b[i]];
-            let r = bRgb[0], g = bRgb[1], b = bRgb[2];
-            let a = showContours ? 0 : 255;
+            const bRgb = biomeRgb[snapshot.b[i]] || [60, 70, 85];
 
-            if (layer === 'culture') {
+            let r = bRgb[0], g = bRgb[1], b = bRgb[2];
+            let a = showBiome ? 255 : 0;
+
+            if (showCulture) {
                 const cid = snapshot.c[i];
                 if (cid >= 0) {
                     const cRgb = cultureRgb[cid];
-                    if (showContours) {
-                        r = cRgb[0]; g = cRgb[1]; b = cRgb[2];
-                        a = 115;
-                    } else {
+                    if (a > 0) {
                         r = (r * 0.35 + cRgb[0] * 0.65) | 0;
                         g = (g * 0.35 + cRgb[1] * 0.65) | 0;
                         b = (b * 0.35 + cRgb[2] * 0.65) | 0;
+                    } else {
+                        r = cRgb[0]; g = cRgb[1]; b = cRgb[2];
+                        a = 115;
                     }
-                } else if (!showContours) {
-                    r = (r * 0.58) | 0; g = (g * 0.58) | 0; b = (b * 0.58) | 0;
                 }
-            } else if (layer === 'polity') {
+            }
+
+            if (showTerritory) {
                 const pid = snapshot.p[i];
                 if (pid >= 0) {
                     const pRgb = polityRgb[pid];
-                    if (showContours) {
-                        r = pRgb[0]; g = pRgb[1]; b = pRgb[2];
-                        a = 120;
-                    } else {
+                    if (a > 0) {
                         r = (r * 0.3 + pRgb[0] * 0.7) | 0;
                         g = (g * 0.3 + pRgb[1] * 0.7) | 0;
                         b = (b * 0.3 + pRgb[2] * 0.7) | 0;
+                    } else {
+                        r = pRgb[0]; g = pRgb[1]; b = pRgb[2];
+                        a = 120;
                     }
-                } else if (!showContours) {
-                    r = (r * 0.58) | 0; g = (g * 0.58) | 0; b = (b * 0.58) | 0;
                 }
             }
 
@@ -389,7 +586,7 @@ function ensureTileCanvas(entry) {
                 const kl = pixelKeyAt(snapshot, i - 1);
                 const ku = pixelKeyAt(snapshot, i - size);
                 if (k !== kl || k !== ku) {
-                    if (k && (kl || ku) && (k !== kl && kl || k !== ku && ku)) {
+                    if (k && (kl || ku) && ((k !== kl && kl) || (k !== ku && ku))) {
                         r = 248; g = 250; b = 252;
                         a = 255;
                     } else {
@@ -417,24 +614,24 @@ function ensureTileCanvas(entry) {
 }
 
 function renderFrame() {
-    document.getElementById('zoomLabel').textContent = `${zoom.toFixed(2)}px/Chunk`;
+    updateScaleLabel();
     mapCtx.fillStyle = '#0c0f14';
     mapCtx.fillRect(0, 0, vpW, vpH);
     mapCtx.imageSmoothingEnabled = false;
 
     const seed = document.getElementById('seed').value;
     const era = document.getElementById('era').value;
-    const prefix = `${seed}|${era}|`;
-    const showContours = document.getElementById('showContours').checked;
+    const step = entryStepFromZoom();
+    const civ = isCivilizationEnabled() ? 1 : 0;
+    const prefix = `${seed}|${era}|${step}|${civ}|`;
+    const showBiome = document.getElementById('showBiome').checked;
     const showRoads = document.getElementById('showRoads').checked;
-    const currentStep = typeof entryStepFromZoom === 'function' ? entryStepFromZoom() : 1;
 
     gridCtx.clearRect(0, 0, vpW, vpH);
 
     const entries = [];
     for (const [key, entry] of tileCache.entries()) {
         if (!entry.raw || !key.startsWith(prefix)) continue;
-        if ((entry.step ?? 1) !== currentStep) continue;
         entries.push(entry);
     }
     entries.sort((a, b) => (a.raw.oz - b.raw.oz) || (a.raw.ox - b.raw.ox));
@@ -451,12 +648,10 @@ function renderFrame() {
         const tileW = x1 - x0;
         const tileH = z1 - z0;
 
-        if (showContours) {
+        if (!showBiome) {
             drawHeightmapOverlay(mapCtx, entry, x0, z0, tileW, tileH);
         }
-        mapCtx.save();
         mapCtx.drawImage(tileImg, x0, z0, tileW, tileH);
-        mapCtx.restore();
 
         if (showRoads) {
             drawRoadsOverlay(gridCtx, entry.raw, spanChunks / entry.raw.size, x0, z0, tileW, tileH);
@@ -490,21 +685,40 @@ function renderFrame() {
     }
 }
 
-function drawGridOverlay() {
-    const minX = Math.floor(camX - vpW / (2 * zoom));
-    const maxX = Math.ceil(camX + vpW / (2 * zoom));
-    const minZ = Math.floor(camZ - vpH / (2 * zoom));
-    const maxZ = Math.ceil(camZ + vpH / (2 * zoom));
-    const major = 16;
+const MIN_MINOR_GRID_PX = 16;
+const MAJOR_GRID_RATIO = 16;
+
+function resolveGridChunks() {
+    const rawChunks = MIN_MINOR_GRID_PX / zoom;
+    const exp = Math.max(0, Math.ceil(Math.log2(rawChunks)));
+    const minorChunks = 2 ** exp;
+    return {
+        minorChunks,
+        majorChunks: minorChunks * MAJOR_GRID_RATIO
+    };
+}
+
+function updateScaleLabel() {
+    const { minorChunks, majorChunks } = resolveGridChunks();
+    document.getElementById('zoomLabel').textContent =
+        `小格=${minorChunks} Chunk | 大格=${majorChunks} Chunk (${zoom.toFixed(2)}px/Chunk)`;
+}
+
+function drawGridLines(stepChunks, strokeStyle, lineWidth) {
+    const minX = Math.floor((camX - vpW / (2 * zoom)) / stepChunks) * stepChunks;
+    const maxX = Math.ceil((camX + vpW / (2 * zoom)) / stepChunks) * stepChunks;
+    const minZ = Math.floor((camZ - vpH / (2 * zoom)) / stepChunks) * stepChunks;
+    const maxZ = Math.ceil((camZ + vpH / (2 * zoom)) / stepChunks) * stepChunks;
+
     gridCtx.beginPath();
-    gridCtx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-    gridCtx.lineWidth = 1;
-    for (let cx = Math.floor(minX / major) * major; cx <= maxX; cx += major) {
+    gridCtx.strokeStyle = strokeStyle;
+    gridCtx.lineWidth = lineWidth;
+    for (let cx = minX; cx <= maxX; cx += stepChunks) {
         const sx = Math.round(vpW / 2 + (cx - camX) * zoom) + 0.5;
         gridCtx.moveTo(sx, 0);
         gridCtx.lineTo(sx, vpH);
     }
-    for (let cz = Math.floor(minZ / major) * major; cz <= maxZ; cz += major) {
+    for (let cz = minZ; cz <= maxZ; cz += stepChunks) {
         const sz = Math.round(vpH / 2 + (cz - camZ) * zoom) + 0.5;
         gridCtx.moveTo(0, sz);
         gridCtx.lineTo(vpW, sz);
@@ -512,11 +726,19 @@ function drawGridOverlay() {
     gridCtx.stroke();
 }
 
+function drawGridOverlay() {
+    const { minorChunks, majorChunks } = resolveGridChunks();
+    if (minorChunks * zoom >= MIN_MINOR_GRID_PX) {
+        drawGridLines(minorChunks, 'rgba(255, 255, 255, 0.12)', 1);
+    }
+    drawGridLines(majorChunks, 'rgba(255, 255, 255, 0.30)', 1);
+}
+
 function renderLegend() {
-    if (!metaSnapshot) return;
+    if (!globalBiomesMeta) return;
     const box = document.getElementById('legend');
     box.innerHTML = '';
-    for (const b of metaSnapshot.biomesMeta) {
+    for (const b of globalBiomesMeta) {
         const el = document.createElement('span');
         el.className = 'chip';
         el.innerHTML = `<span class="dot" style="background:${b.color}"></span>${b.name}`;
@@ -542,7 +764,7 @@ function screenToChunk(clientX, clientY) {
 viewport.addEventListener('wheel', e => {
     e.preventDefault();
     const anchor = screenToChunk(e.clientX, e.clientY);
-    zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom * (e.deltaY < 0 ? 1.2 : 1 / 1.2)));
+    zoom = clamp(zoom * (e.deltaY < 0 ? 1.2 : 1 / 1.2), MIN_ZOOM, MAX_ZOOM);
     const after = screenToChunk(e.clientX, e.clientY);
     camX += anchor.x - after.x;
     camZ += anchor.z - after.z;
@@ -572,20 +794,26 @@ viewport.addEventListener('pointermove', e => {
     const pos = screenToChunk(e.clientX, e.clientY);
     const cx = Math.floor(pos.x);
     const cz = Math.floor(pos.z);
-    const tx = Math.floor(cx / TILE_SAMPLES);
-    const tz = Math.floor(cz / TILE_SAMPLES);
-    const entry = tileCache.get(`${document.getElementById('seed').value}|${document.getElementById('era').value}|${tx}|${tz}`);
+    const distText = formatGameLength(Math.hypot(cx, cz));
+    const step = entryStepFromZoom();
+    const spanChunks = TILE_SAMPLES * step;
+    const tx = Math.floor(cx / spanChunks);
+    const tz = Math.floor(cz / spanChunks);
+    const civ = isCivilizationEnabled() ? 1 : 0;
+    const entry = tileCache.get(`${document.getElementById('seed').value}|${document.getElementById('era').value}|${step}|${civ}|${tx}|${tz}`);
     if (!entry || !entry.raw) {
-        hoverInfo.textContent = `Chunk (${cx}, ${cz}) | Block (${cx * 16}, ${cz * 16})`;
+        hoverInfo.textContent = `Chunk (${cx}, ${cz}) | 距原点: ${distText}`;
         return;
     }
-    const i = (cz - entry.raw.oz) * entry.raw.size + (cx - entry.raw.ox);
+    const lx = clamp(Math.floor((cx - entry.raw.ox) / step), 0, entry.raw.size - 1);
+    const lz = clamp(Math.floor((cz - entry.raw.oz) / step), 0, entry.raw.size - 1);
+    const i = lz * entry.raw.size + lx;
     const h = Array.isArray(entry.raw.h) ? entry.raw.h[i] : '-';
-    const biome = entry.raw.biomesMeta[entry.raw.b[i]].name;
+    const biome = globalBiomesMeta?.[entry.raw.b[i]]?.name ?? '-';
     const cul = entry.raw.c[i] >= 0 ? `${entry.raw.cultures[entry.raw.c[i]].name} ${entry.raw.cultures[entry.raw.c[i]].ipa}` : '无主荒野';
     const pol = entry.raw.p[i] >= 0 ? entry.raw.polities[entry.raw.p[i]].name : '无主荒野';
     const site = entry.raw.s[i] > 0 ? SITE_INFO[entry.raw.s[i]].name : '无';
-    hoverInfo.textContent = `Chunk (${cx}, ${cz}) | Block (${cx * 16}, ${cz * 16}) | 高度h: ${h} | 群系: ${biome} | 文化: ${cul} | Polity: ${pol} | 遗迹: ${site}`;
+    hoverInfo.textContent = `Chunk (${cx}, ${cz}) | 距原点: ${distText} | 高度h: ${h} | 群系: ${biome} | 文化: ${cul} | 政体: ${pol} | 遗迹: ${site}`;
 });
 
 function endDrag(e) {
@@ -599,43 +827,48 @@ viewport.addEventListener('pointerup', endDrag);
 viewport.addEventListener('pointercancel', endDrag);
 
 function resetWorldData() {
-    fetchQueue.length = 0;
+    cancelPendingFetches();
     metaSnapshot = null;
     tileCache.clear();
-    requestVisibleTiles();
-    scheduleDraw();
+    centerOnSpawn();
 }
 
-document.querySelectorAll('.layer').forEach(btn => {
-    btn.onclick = () => {
-        document.querySelectorAll('.layer').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        layer = btn.dataset.layer;
-        scheduleDraw();
-    };
-});
-document.getElementById('resetView').onclick = () => {
-    camX = 0; camZ = 0; zoom = 3;
-    requestVisibleTiles();
-    scheduleDraw();
+toggleChronicleBtn.onclick = () => {
+    const isOpen = chroniclePanel.classList.toggle('open');
+    toggleChronicleBtn.classList.toggle('active', isOpen);
+    if (isOpen) {
+        loadWorldSummary();
+    }
 };
+
+
+document.getElementById('resetView').onclick = () => {
+    zoom = 3;
+    centerOnSpawn();
+};
+
 let eraTimer = 0;
 document.getElementById('era').oninput = () => {
-    document.getElementById('eraVal').textContent = document.getElementById('era').value;
+    document.getElementById('eraVal').textContent = formatStepLabel(document.getElementById('era').value);
     scheduleDraw();
     clearTimeout(eraTimer);
     eraTimer = setTimeout(requestVisibleTiles, 120);
 };
 document.getElementById('seed').onchange = resetWorldData;
+document.getElementById('showBiome').onchange = scheduleDraw;
+document.getElementById('showSettlementRanges').onchange = onCivLayerChange;
+document.getElementById('showCulture').onchange = onCivLayerChange;
+document.getElementById('showRoads').onchange = onCivLayerChange;
+document.getElementById('showSites').onchange = onCivLayerChange;
 document.getElementById('showBorders').onchange = scheduleDraw;
-document.getElementById('showSites').onchange = scheduleDraw;
 document.getElementById('showGrid').onchange = scheduleDraw;
 document.getElementById('rand').onclick = () => {
     document.getElementById('seed').value = Math.floor(Math.random() * 900000000) + 100000;
     resetWorldData();
 };
-document.getElementById('showContours').onchange = scheduleDraw;
-document.getElementById('showRoads').onchange = scheduleDraw;
 
 window.addEventListener('resize', syncViewportSize);
+
+ensureBiomesMetaLoaded();
 syncViewportSize();
+centerOnSpawn();

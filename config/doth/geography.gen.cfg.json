@@ -20,24 +20,24 @@
   ],
   "terrain": {
     "regionChunks": 512,
-    "cellChunks": 2,
+    "cellChunks": 4,
     "padCells": 24,
     "prehistoryTicks": 240,
     "geoTicksPerEra": 4,
     "checkpointInterval": 20,
     "shallowWaterElevMilli": -15,
     "deepOceanElevMilli": -95,
-    "elevFrequency": 0.0028,
-    "plateFrequency": 0.0019,
-    "tempFrequency": 0.0025,
-    "moistureFrequency": 0.0031,
-    "warpFrequency": 0.0026,
-    "warpAmplitudeChunks": 64.0,
-    "tectonicScale": 0.042,
-    "fbmOctaves": 6,
+    "elevScale": 1.0,
+    "plateScale": 1.0,
+    "tempScale": 1.0,
+    "moistureScale": 1.0,
+    "warpScale": 1.0,
+    "warpStrength": 1.0,
+    "tectonicStrength": 1.0,
+    "fbmOctaves": 3,
     "fbmBaseAmp": 0.56,
-    "fbmLacunarity": 2.08,
-    "fbmGain": 0.51
+    "fbmLacunarity": 2.04,
+    "fbmGain": 0.30
   },
   "sampler": {
     "biomeSuitability": {
@@ -52,7 +52,8 @@
       "TUNDRA": 0.36,
       "MOUNTAINS": 0.58,
       "VOLCANIC": 0.42,
-      "ICE_CAVES": 0.48
+      "ICE_CAVES": 0.48,
+      "RIVER": 0.86
     },
     "continentalFreq": 0.075,
     "tempFreq": 0.068,
@@ -94,7 +95,8 @@
       "TUNDRA": 0.12,
       "MOUNTAINS": 0.26,
       "VOLCANIC": 0.30,
-      "ICE_CAVES": 0.24
+      "ICE_CAVES": 0.24,
+      "RIVER": 0.16
     }
   },
   "biomes": [
@@ -134,7 +136,8 @@
         "PLAINS": 0.85,
         "STEPPE": 0.55,
         "FOREST": 0.18,
-        "COAST": 0.14
+        "COAST": 0.14,
+        "RIVER": 0.16
       },
       "minElevMilli": -20,
       "maxElevMilli": 1200

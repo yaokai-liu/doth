@@ -36,7 +36,6 @@ public class Doth implements ModInitializer {
         ConfigManager.configure(loader.getConfigDir(), sources);
 
         ConfigManager.registerAll(
-                GeographyGenConfig.SPEC,
                 CultureGenConfig.SPEC,
                 PolityGenConfig.SPEC,
                 FigureGenConfig.SPEC,

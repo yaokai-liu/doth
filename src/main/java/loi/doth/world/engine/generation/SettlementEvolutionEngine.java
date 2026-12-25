@@ -1,1091 +1,794 @@
 package loi.doth.world.engine.generation;
 
-import loi.doth.config.CultureGenConfig;
-import loi.doth.config.EvolutionConfig;
-import loi.doth.config.FigureGenConfig;
-import loi.doth.world.data.Culture;
-import loi.doth.world.data.Evolution.*;
-import loi.doth.world.data.Figure;
-import loi.doth.world.data.HistoryEvent;
-import loi.doth.world.data.Phonology.*;
-import loi.doth.world.data.Polity;
-import loi.doth.world.data.Road.RoadSegment;
-import loi.doth.world.data.Settlement.*;
-import loi.doth.world.engine.generation.ChunkFieldSampler.BiomeBand;
-import loi.doth.world.engine.generation.ChunkFieldSampler.BiomeSampler;
-import loi.doth.world.engine.generation.ChunkFieldSampler.ResourceDeposit;
+import loi.doth.world.data.Civilization.MagicTier;
+import loi.doth.world.data.Civilization.PolityState;
+import loi.doth.world.data.Civilization.PolityTier;
+import loi.doth.world.data.Civilization.SeedSettlement;
+import loi.doth.world.data.Civilization.SettlementSnapshot;
+import loi.doth.world.data.Culture.AccentProfile;
+import loi.doth.world.data.Culture.CulturePhonology;
+import loi.doth.world.data.Culture.CultureState;
+import loi.doth.world.data.Culture.CultureTier;
+import loi.doth.world.data.Culture.GeneratedWord;
+import loi.doth.world.data.Evolution.ChronicleEntry;
+import loi.doth.world.data.Evolution.EvolutionResult;
+import loi.doth.world.data.Evolution.RoadNode;
+import loi.doth.world.data.Evolution.RoadSegment;
+import loi.doth.world.data.Terrain.AreaField;
+import loi.doth.world.data.Terrain.GeoAnomaly;
+import loi.doth.config.WorldScaleConstants;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.BiFunction;
-import java.util.function.ToLongFunction;
+import java.util.Set;
 
 public final class SettlementEvolutionEngine {
 
-    private static final int MIN_STEPS_BETWEEN_ERAS = 4;
-    private static final int MAX_STEPS_WITHOUT_EVENT = 18;
-    private static final double POLITY_RISE_SCALE_THRESHOLD = 1.15;
-    private static final double FIGURE_RISE_RENOWN = 75.0;
-    private static final double FIGURE_FALL_RENOWN = 5.0;
-    private static final int FIGURE_MAX_TENURE_STEPS = 14;
-    private static final int FIGURE_SUCCESSION_COOLDOWN_STEPS = 6;
-    private static final double STEP_DEPLETION_SCALE = 0.25;
-    private static final double STEP_DECAY_SCALE = 0.30;
-    private static final int COLLAPSE_GRACE_STEPS = 8;
-    private static final int MAX_TRADE_PARTNERS = 6;
-    private static final double LOCAL_NEIGHBOR_RADIUS_CHUNKS = 256.0;
-    private static final int POLITY_MERGE_DELAY_ERAS = 6;
+    public static final int YEARS_PER_STEP = 10;
+    public static final int TOTAL_STEPS = 500;
 
-    private record EraMilestone(
-            int era,
-            String eventType,
-            String description
-    ) {
-    }
+    public static final double MIN_MIGRATION_POPULATION = 240.0;
+    public static final double MIGRATION_SPLIT_RATIO = 0.28;
+    public static final double MIN_OUTPOST_SPACING_CHUNKS = 56.0;
+    public static final int MAX_OUTPOSTS_PER_POLITY = 12;
 
-    private record EventDrivenTimeline(
-            int foundedEra,
-            int peakEra,
-            int collapsedEra,
-            List<EraSiteMetrics> eraMetrics,
-            List<EraMilestone> milestones
-    ) {
-    }
+    public static final int CITY_STATE_MIN_SETTLEMENTS = 3;
+    public static final double BRONZE_WEAPON_TECH = 2.4;
+    public static final double IRON_WEAPON_TECH = 6.2;
+    public static final double DEMON_SUMMON_MAGIC = 2.6;
+    public static final double GOD_DEMON_MAGIC = 6.8;
+    public static final double DEMON_MILITARY_BONUS = 0.35;
+    public static final double MAIN_TERRITORY_MIN_RATIO = 0.78;
+    public static final double LEAGUE_MIN_ATTITUDE = 0.58;
+    public static final int NATION_MIN_STABLE_STEPS = 12;
+    public static final double EPOCHAL_CHANCE_PER_500_STEPS = 0.35;
 
-    private record LineageResult(
-            List<SettlementLifecycle> lifecycles,
-            Map<String, EvolvedCulture> cultures,
-            List<EvolvedFigure> figures
-    ) {
+    private static final class MutableSettlement {
+        final String settlementId;
+        final String displayName;
+        final String ipaName;
+        String polityId;
+        final String cultureId;
+        final double chunkX;
+        final double chunkZ;
+        long resourceMask;
+        final long seed;
+        final boolean maritimeTribe;
+        double population = 120.0;
+        double reserve = 4200.0;
+        double techLevel = 0.4;
+        double magicLevel = 0.2;
+        int outpostSeq = 0;
+        boolean alive = true;
+
+        MutableSettlement(
+                String settlementId,
+                String displayName,
+                String ipaName,
+                String polityId,
+                String cultureId,
+                double chunkX,
+                double chunkZ,
+                long resourceMask,
+                long seed,
+                boolean maritimeTribe
+        ) {
+            this.settlementId = settlementId;
+            this.displayName = displayName;
+            this.ipaName = ipaName;
+            this.polityId = polityId;
+            this.cultureId = cultureId;
+            this.chunkX = chunkX;
+            this.chunkZ = chunkZ;
+            this.resourceMask = resourceMask;
+            this.seed = seed;
+            this.maritimeTribe = maritimeTribe;
+        }
+
+        MagicTier magicTier() {
+            if (magicLevel >= GOD_DEMON_MAGIC) {
+                return MagicTier.GOD_DEMON;
+            }
+            if (magicLevel >= DEMON_SUMMON_MAGIC) {
+                return MagicTier.DEMON_SUMMON;
+            }
+            return MagicTier.NONE;
+        }
     }
 
     private SettlementEvolutionEngine() {
     }
 
-    /** 并行演化全部初始谱系（兼容旧签名：使用默认 ResourceCatalog） */
-    public static SettlementEvolutionResult evolveAllLineages(
+    /**
+     * 从 step = 1 (year = 10) 推进到 targetEra（上限 TOTAL_STEPS）；targetEra <= 0 时不执行演化。
+     */
+    public static EvolutionResult evolveToEra(
             long worldSeed,
-            BiomeSampler sampler,
-            List<SettlementPoint> initialPoints,
-            Map<String, EvolvedCulture> seedCultures,
-            List<RoadSegment> baseRoads,
-            int eraCount,
-            boolean staggerInitialEra,
-            SettlementFieldParams params,
-            EvolutionConfig ecoCfg,
-            CultureGenConfig cultureCfg,
-            FigureGenConfig figureCfg
-    ) {
-        return evolveAllLineages(
-                worldSeed,
-                sampler,
-                initialPoints,
-                seedCultures,
-                baseRoads,
-                eraCount,
-                staggerInitialEra,
-                params,
-                ecoCfg,
-                cultureCfg,
-                figureCfg,
-                ResourceCatalog.defaults()
-        );
-    }
-
-    /** 并行演化全部初始谱系，并按原顺序合并结果（保证跨瓦片确定性） */
-    public static SettlementEvolutionResult evolveAllLineages(
-            long worldSeed,
-            BiomeSampler sampler,
-            List<SettlementPoint> initialPoints,
-            Map<String, EvolvedCulture> seedCultures,
-            List<RoadSegment> baseRoads,
-            int eraCount,
-            boolean staggerInitialEra,
-            SettlementFieldParams params,
-            EvolutionConfig ecoCfg,
-            CultureGenConfig cultureCfg,
-            FigureGenConfig figureCfg,
-            ResourceCatalog resourceCatalog
-    ) {
-        ResourceCatalog catalog = resourceCatalog != null ? resourceCatalog : ResourceCatalog.defaults();
-        List<SettlementPoint> filteredOrigins = new ArrayList<>(initialPoints.size());
-        for (SettlementPoint sp : initialPoints) {
-            int cx = (int) Math.floor(sp.chunkX());
-            int cz = (int) Math.floor(sp.chunkZ());
-            if (ChunkFieldSampler.allowMaritimeSite(
-                    sampler, sp.seed(), cx, cz, 0, filteredOrigins, params.minSpacingChunks()
-            )) {
-                filteredOrigins.add(sp);
-            }
-        }
-
-        List<LineageResult> perOrigin = filteredOrigins.parallelStream()
-                .map(origin -> {
-                    int initialEra = 0;
-                    if (staggerInitialEra) {
-                        long baseSeed = SeedUtils.mix64(origin.seed() ^ 0x6A09E667F3BCC908L);
-                        initialEra = ChunkFieldSampler.unit01(SeedUtils.mix64(baseSeed ^ 1L)) < 0.45
-                                ? 0
-                                : 1 + (int) Math.floor(ChunkFieldSampler.unit01(SeedUtils.mix64(baseSeed ^ 2L)) * 8);
-                    }
-                    List<SettlementLifecycle> localLifecycles = new ArrayList<>();
-                    Map<String, EvolvedCulture> localCultures = new LinkedHashMap<>();
-                    List<EvolvedFigure> localFigures = new ArrayList<>();
-                    evolveOriginLineage(
-                            worldSeed,
-                            sampler,
-                            origin,
-                            filteredOrigins,
-                            baseRoads,
-                            initialEra,
-                            eraCount,
-                            params,
-                            ecoCfg,
-                            cultureCfg,
-                            figureCfg,
-                            catalog,
-                            localLifecycles,
-                            localCultures,
-                            localFigures
-                    );
-                    return new LineageResult(localLifecycles, localCultures, localFigures);
-                })
-                .toList();
-
-        List<SettlementLifecycle> lifecycles = new ArrayList<>();
-        Map<String, EvolvedCulture> culturesById = new LinkedHashMap<>();
-        if (seedCultures != null) {
-            culturesById.putAll(seedCultures);
-        }
-        List<EvolvedFigure> figures = new ArrayList<>();
-        for (LineageResult part : perOrigin) {
-            lifecycles.addAll(part.lifecycles());
-            part.cultures().forEach(culturesById::putIfAbsent);
-            figures.addAll(part.figures());
-        }
-        return new SettlementEvolutionResult(lifecycles, culturesById, figures);
-    }
-
-    /** 计算任意区块在指定纪元下的存活政权、文化归属（含同文化跨纪元融合桥接）与高度 */
-    public static ChunkEraState sampleEraStateAtChunk(
             long geoSeed,
-            BiomeSampler sampler,
-            List<SettlementLifecycle> nearbyLifecycles,
-            int chunkX,
-            int chunkZ,
-            int era,
-            SettlementFieldParams params
+            int creationTicks,
+            int targetEra,
+            List<SeedSettlement> seeds,
+            Map<String, CulturePhonology> initialPhonologies,
+            Map<String, String> initialCultureNames
     ) {
-        BiomeBand biome = sampler.sampleChunkAtEra(chunkX, chunkZ, era);
-        int elevationMilli = sampler.sampleElevationMilliAtEra(chunkX, chunkZ, era);
-        double wx = chunkX + 0.5 + ChunkFieldSampler.warpCoord(geoSeed, chunkX, chunkZ, true);
-        double wz = chunkZ + 0.5 + ChunkFieldSampler.warpCoord(geoSeed, chunkX, chunkZ, false);
-        double maxDist = params.influenceScaleChunks() * 8.0;
-        double maxDistSq = maxDist * maxDist;
+        int clampedTarget = Math.clamp(targetEra, 0, TOTAL_STEPS);
+        Map<String, CulturePhonology> safePhonologies =
+                initialPhonologies != null ? initialPhonologies : Map.of();
+        Map<String, String> safeCultureNames =
+                initialCultureNames != null ? initialCultureNames : Map.of();
 
-        SettlementLifecycle bestActive = null;
-        double bestActiveInfluence = 0.0;
-        SettlementLifecycle bestCultural = null;
-        double bestCulturalInfluence = 0.0;
+        List<MutableSettlement> all = new ArrayList<>(seeds.size());
+        Map<String, PolityTier> polityTiers = new LinkedHashMap<>();
+        Map<String, String> polityCulture = new LinkedHashMap<>();
+        Map<String, Integer> cultureStableSteps = new LinkedHashMap<>();
+        Map<String, CultureTier> cultureTiers = new LinkedHashMap<>();
+        Map<String, CulturePhonology> culturePhonologies = new LinkedHashMap<>();
+        Map<String, String> cultureLatinNames = new LinkedHashMap<>();
+        Map<String, String> cultureIpaNames = new LinkedHashMap<>();
+        List<GeoAnomaly> anomalies = new ArrayList<>();
+        List<ChronicleEntry> chronicles = new ArrayList<>();
 
-        Map<String, Double> combinedPolityInfluence = new HashMap<>();
-        Map<String, SettlementLifecycle> repByPolity = new HashMap<>();
-        Map<String, List<SettlementLifecycle>> activeByCulture = new HashMap<>();
-        Map<String, SettlementLifecycle> strongestByCulture = new HashMap<>();
-        Map<String, Double> strongestScoreByCulture = new HashMap<>();
-
-        double bridgeRadius = Math.min(360.0, 70.0 + era * 8.5);
-        double cullDist = Math.max(maxDist, bridgeRadius);
-        double cullDistSq = cullDist * cullDist;
-        for (SettlementLifecycle life : nearbyLifecycles) {
-            double expansion = life.expansionFactorAt(era);
-            if (expansion <= 0.0) {
-                continue;
-            }
-            SettlementPoint sp = life.point();
-            double dx = wx - sp.chunkX();
-            double dz = wz - sp.chunkZ();
-            double distSq = dx * dx + dz * dz;
-            if (distSq > cullDistSq) {
-                continue;
-            }
-            if (life.isActiveAt(era)) {
-                activeByCulture.computeIfAbsent(sp.cultureId(), k -> new ArrayList<>()).add(life);
-                double prevTop = strongestScoreByCulture.getOrDefault(sp.cultureId(), -1.0);
-                if (expansion > prevTop) {
-                    strongestScoreByCulture.put(sp.cultureId(), expansion);
-                    strongestByCulture.put(sp.cultureId(), life);
+        for (SeedSettlement s : seeds) {
+            String siteLatin = s.displayName() != null ? s.displayName() : s.settlementId();
+            String siteIpa = s.ipaName() != null ? s.ipaName() : "";
+            all.add(new MutableSettlement(
+                    s.settlementId(),
+                    siteLatin,
+                    siteIpa,
+                    s.polityId(),
+                    s.cultureId(),
+                    s.site().centerX(),
+                    s.site().centerZ(),
+                    s.site().resourceMask(),
+                    s.seed(),
+                    s.site().maritimeTribe()
+            ));
+            polityTiers.putIfAbsent(s.polityId(), PolityTier.SETTLEMENT);
+            polityCulture.putIfAbsent(s.polityId(), s.cultureId());
+            cultureStableSteps.putIfAbsent(s.cultureId(), 0);
+            cultureTiers.putIfAbsent(s.cultureId(), CultureTier.LOCAL_CULTURE);
+            culturePhonologies.computeIfAbsent(s.cultureId(), cid -> {
+                CulturePhonology provided = safePhonologies.get(cid);
+                if (provided != null) {
+                    return provided;
                 }
-            }
-            double dist = Math.sqrt(distSq);
-            double growthScale = params.initialInfluenceFactor()
-                    + (1.0 - params.initialInfluenceFactor()) * (expansion / 1.55);
-            double effDist = (dist * ChunkFieldSampler.biomeCostMultiplier(sp.style(), biome))
-                    / Math.max(0.18, growthScale);
-            double norm = effDist / params.influenceScaleChunks();
-            double influence = 1.0 / (1.0 + norm * norm);
-
-            if (influence > bestCulturalInfluence) {
-                bestCulturalInfluence = influence;
-                bestCultural = life;
-            }
-            if (life.isActiveAt(era)) {
-                String pid = sp.polityId();
-                double prev = combinedPolityInfluence.getOrDefault(pid, 0.0);
-                double merged = Math.max(prev, influence) + 0.35 * Math.min(prev, influence);
-                combinedPolityInfluence.put(pid, merged);
-                if (!repByPolity.containsKey(pid) || influence >= prev) {
-                    repByPolity.put(pid, life);
-                }
-                if (merged > bestActiveInfluence) {
-                    bestActiveInfluence = merged;
-                    bestActive = repByPolity.get(pid);
-                }
-            }
-        }
-
-        // 同文化多个聚落随纪元推移逐步桥接连片
-        for (Map.Entry<String, List<SettlementLifecycle>> entry : activeByCulture.entrySet()) {
-            double bridge = sampleSameCultureBridgeStrength(entry.getValue(), chunkX, chunkZ, era);
-            if (bridge > bestCulturalInfluence) {
-                bestCulturalInfluence = bridge;
-                bestCultural = strongestByCulture.get(entry.getKey());
-            }
-        }
-
-        SettlementLifecycle polity = (bestActive != null && bestActiveInfluence >= params.minClaimThreshold())
-                ? bestActive
-                : null;
-        if (polity != null && bestActiveInfluence < 0.42) {
-            SettlementLifecycle annexer = findEncirclingPolity(polity, nearbyLifecycles, era);
-            if (annexer != null) {
-                polity = annexer;
-            }
-        }
-
-        SettlementLifecycle culture = (bestCultural != null && bestCulturalInfluence >= params.minClaimThreshold())
-                ? bestCultural
-                : null;
-        return new ChunkEraState(biome, polity, culture, elevationMilli);
-    }
-
-    private static double sampleSameCultureBridgeStrength(
-            List<SettlementLifecycle> sameCultureSites,
-            int chunkX,
-            int chunkZ,
-            int era
-    ) {
-        if (sameCultureSites.size() < 2) {
-            return 0.0;
-        }
-        double maxBridgeDist = Math.min(360.0, 70.0 + era * 8.5);
-        double maxBridgeDistSq = maxBridgeDist * maxBridgeDist;
-        double halfWidth = Math.min(64.0, 10.0 + era * 1.4);
-        double best = 0.0;
-
-        for (int i = 0; i < sameCultureSites.size(); i++) {
-            SettlementLifecycle la = sameCultureSites.get(i);
-            double ax = la.point().chunkX();
-            double az = la.point().chunkZ();
-            for (int j = i + 1; j < sameCultureSites.size(); j++) {
-                SettlementLifecycle lb = sameCultureSites.get(j);
-                double bx = lb.point().chunkX();
-                double bz = lb.point().chunkZ();
-                double abx = bx - ax;
-                double abz = bz - az;
-                double lenSq = abx * abx + abz * abz;
-                if (lenSq <= 1e-6 || lenSq > maxBridgeDistSq) {
-                    continue;
-                }
-                double t = Math.clamp(((chunkX - ax) * abx + (chunkZ - az) * abz) / lenSq, 0.0, 1.0);
-                double px = ax + abx * t;
-                double pz = az + abz * t;
-                double perpDist = Math.hypot(chunkX - px, chunkZ - pz);
-                if (perpDist >= halfWidth) {
-                    continue;
-                }
-                double falloff = 1.0 - perpDist / halfWidth;
-                double spanFactor = 1.0 - Math.sqrt(lenSq) / (maxBridgeDist * 1.15);
-                best = Math.max(best, falloff * Math.clamp(spanFactor, 0.25, 1.0));
-            }
-        }
-        return best;
-    }
-
-    /** 同势力 / 跨势力资源共享分配（兼容旧签名：默认所有伙伴对该品类有需求） */
-    public static double computeSharedResourceSupply(
-            double supply,
-            String targetPolityId,
-            String ownerPolityId,
-            BiFunction<String, String, Double> attitudeLookup,
-            List<String> tradingPolityIds,
-            EvolutionConfig.TradeSettings tradeCfg
-    ) {
-        ResourceCatalog defaults = ResourceCatalog.defaults();
-        return computeSharedResourceSupply(
-                supply,
-                defaults.fallbackId(),
-                defaults,
-                targetPolityId,
-                ownerPolityId,
-                attitudeLookup,
-                tradingPolityIds,
-                polityId -> 0L,
-                tradeCfg
-        );
-    }
-
-    /** 按可配置 ResourceCatalog 与 long 位掩码拆分共享：仅向本地缺失该品类的贸易伙伴分配共享池 */
-    public static double computeSharedResourceSupply(
-            double supply,
-            String resourceKind,
-            ResourceCatalog catalog,
-            String targetPolityId,
-            String ownerPolityId,
-            BiFunction<String, String, Double> attitudeLookup,
-            List<String> tradingPolityIds,
-            ToLongFunction<String> resourceMaskLookup,
-            EvolutionConfig.TradeSettings tradeCfg
-    ) {
-        if (supply <= 0.0 || ownerPolityId == null || ownerPolityId.isEmpty()) {
-            return 0.0;
-        }
-        long kindBit = catalog.bitOf(resourceKind);
-        double rawTotalTreatment = 0.0;
-        for (String partnerId : tradingPolityIds) {
-            if (partnerId.equals(ownerPolityId)) {
-                continue;
-            }
-            if (kindBit != 0L && (resourceMaskLookup.applyAsLong(partnerId) & kindBit) != 0L) {
-                continue;
-            }
-            rawTotalTreatment += Math.max(0.0, attitudeLookup.apply(ownerPolityId, partnerId));
-        }
-
-        double totalSharedU = Math.min(1.0, rawTotalTreatment);
-        if (targetPolityId.equals(ownerPolityId)) {
-            return supply * (tradeCfg.ownBaseRetentionRatio + (1.0 - totalSharedU) * tradeCfg.sharedPoolRatio);
-        }
-        if (kindBit != 0L && (resourceMaskLookup.applyAsLong(targetPolityId) & kindBit) != 0L) {
-            return 0.0;
-        }
-        if (totalSharedU <= 1e-9 || rawTotalTreatment <= 1e-9) {
-            return 0.0;
-        }
-        double myTreatmentU = Math.max(0.0, attitudeLookup.apply(ownerPolityId, targetPolityId));
-        if (myTreatmentU <= 0.0) {
-            return 0.0;
-        }
-        double normalizedU = (myTreatmentU / rawTotalTreatment) * totalSharedU;
-        return supply * (tradeCfg.sharedPoolRatio * (normalizedU / totalSharedU));
-    }
-
-    static double deterministicTradeAttitude(
-            long worldSeed,
-            String ownerPolity,
-            String partnerPolity,
-            EvolutionConfig.TradeSettings tradeCfg
-    ) {
-        long h = SeedUtils.mix64(
-                worldSeed
-                        ^ (ownerPolity.hashCode() * 0x9E3779B97F4A7C15L)
-                        ^ (partnerPolity.hashCode() * 0xBF58476D1CE4E5B9L)
-        );
-        if (ChunkFieldSampler.unit01(h) < tradeCfg.noTradeChance) {
-            return 0.0;
-        }
-        return tradeCfg.minAttitudeTreatment
-                + ChunkFieldSampler.unit01(SeedUtils.mix64(h ^ 0x31337L)) * tradeCfg.attitudeTreatmentSpan;
-    }
-
-    private static void evolveOriginLineage(
-            long worldSeed,
-            BiomeSampler sampler,
-            SettlementPoint origin,
-            List<SettlementPoint> knownAnchors,
-            List<RoadSegment> knownRoads,
-            int initialCursor,
-            int eraCount,
-            SettlementFieldParams params,
-            EvolutionConfig ecoCfg,
-            CultureGenConfig cultureCfg,
-            FigureGenConfig figureCfg,
-            ResourceCatalog catalog,
-            List<SettlementLifecycle> outLifecycles,
-            Map<String, EvolvedCulture> outCultures,
-            List<EvolvedFigure> outFigures
-    ) {
-        List<SettlementPoint> scopedAnchors = new ArrayList<>();
-        for (SettlementPoint anchor : knownAnchors) {
-            if (Math.hypot(anchor.chunkX() - origin.chunkX(), anchor.chunkZ() - origin.chunkZ())
-                    <= LOCAL_NEIGHBOR_RADIUS_CHUNKS) {
-                scopedAnchors.add(anchor);
-            }
-        }
-        scopedAnchors.sort(Comparator.comparing(SettlementPoint::settlementId));
-
-        long baseSeed = SeedUtils.mix64(origin.seed() ^ 0x6A09E667F3BCC908L);
-        int cursor = initialCursor;
-
-        double anchorX = origin.chunkX();
-        double anchorZ = origin.chunkZ();
-        String currentCultureId = origin.cultureId();
-        int finalCursor = cursor;
-        outCultures.computeIfAbsent(
-                currentCultureId,
-                id -> createEvolvedCulture(id, null, finalCursor, origin.seed(), origin.style(), cultureCfg)
-        );
-
-        int gen = 0;
-        while (cursor < eraCount) {
-            long genSeed = SeedUtils.mix64(baseSeed ^ (gen * 0x9E3779B97F4A7C15L) ^ 0xBF58476D1CE4E5B9L);
-            if (gen > 0) {
-                double[] relocated = pickNearbyLandPoint(sampler, genSeed ^ 0x41L, anchorX, anchorZ, 10.0, 28.0);
-                anchorX = relocated[0];
-                anchorZ = relocated[1];
-            }
-
-            BiomeBand coreBiome = sampler.sampleChunkAtEra((int) Math.floor(anchorX), (int) Math.floor(anchorZ), cursor);
-            if (gen > 0 && (coreBiome != origin.biome()
-                    || ChunkFieldSampler.unit01(SeedUtils.mix64(genSeed ^ 0x77L)) < 0.45)) {
-                String branchedId = origin.cultureId() + "_b" + gen;
-                String parentId = currentCultureId;
-                int founded = cursor;
-                outCultures.computeIfAbsent(
-                        branchedId,
-                        id -> createEvolvedCulture(id, parentId, founded, genSeed, coreBiome.preferredStyle(), cultureCfg)
+                AccentProfile accent = PhonologyGenerator.sampleAccentFromTerrain(
+                        geoSeed,
+                        creationTicks,
+                        s.site().baseChunkX() + 1,
+                        s.site().baseChunkZ() + 1
                 );
-                currentCultureId = branchedId;
+                return PhonologyGenerator.createPhonology(
+                        mix64(worldSeed ^ cid.hashCode()),
+                        PhonologyGenerator.styleOf(s.site().centerBiome()),
+                        accent
+                );
+            });
+            cultureLatinNames.putIfAbsent(
+                    s.cultureId(),
+                    safeCultureNames.getOrDefault(s.cultureId(), s.cultureId())
+            );
+            cultureIpaNames.putIfAbsent(s.cultureId(), "");
+        }
+
+        int epochalStep = -1;
+        double epochalRoll = unit01(mix64(worldSeed ^ 0xE90C4A100001L));
+        if (epochalRoll < EPOCHAL_CHANCE_PER_500_STEPS && !all.isEmpty()) {
+            epochalStep = 120 + (int) Math.floor(unit01(mix64(worldSeed ^ 0xE90C4A100002L)) * 300);
+        }
+
+        List<RoadSegment> currentRoads = List.of();
+        Map<String, List<String>> leagueMembersByPolity = new HashMap<>();
+
+        // era = 0 (year = 0) 保留开局初始态，从 step = 1 (year = 10) 开始演化
+        for (int step = 1; step <= clampedTarget; step++) {
+            int year = step * YEARS_PER_STEP;
+            double geoTime = creationTicks + step * TerrainSimulator.CREATION_TICKS_PER_CIV_STEP;
+
+            if (step == epochalStep) {
+                anomalies.add(triggerEpochalEvent(worldSeed, step, year, all, chronicles));
             }
 
-            String genSuffix = gen == 0 ? "" : "_d" + gen;
-            String settlementId = origin.settlementId() + genSuffix;
-            String polityId = origin.polityId();
-
-            SettlementPoint corePoint = new SettlementPoint(
-                    settlementId,
-                    polityId,
-                    currentCultureId,
-                    origin.cellX(),
-                    origin.cellZ(),
-                    anchorX,
-                    anchorZ,
-                    coreBiome,
-                    coreBiome.preferredStyle(),
-                    genSeed
-            );
-
-            List<EraMilestone> coreMilestones = new ArrayList<>();
-            SettlementLifecycle coreLifecycle = createLifecycleWithEconomy(
-                    worldSeed,
-                    sampler,
-                    corePoint,
-                    cursor,
-                    eraCount,
-                    scopedAnchors,
-                    knownRoads,
-                    ecoCfg,
-                    catalog,
-                    coreMilestones
-            );
-            int collapsed = coreLifecycle.collapsedEra();
-            outLifecycles.add(coreLifecycle);
-
-            EvolvedCulture activeCulture = outCultures.get(currentCultureId);
-            spawnFiguresForLifecycle(coreLifecycle, coreMilestones, activeCulture.culture(), figureCfg, outFigures);
-
-            List<SettlementPoint> localAnchors = new ArrayList<>(scopedAnchors);
-            localAnchors.add(corePoint);
-            List<SettlementPoint> polityHubs = new ArrayList<>();
-            polityHubs.add(corePoint);
-
-            double surplusStep = ecoCfg.population.surplusPerMigrationAttempt;
-            int maxOutposts = ecoCfg.population.maxOutpostsPerLineage;
-            int createdCount = 0;
-            int attemptSeq = 0;
-
-            for (EraSiteMetrics m : coreLifecycle.eraMetrics()) {
-                if (createdCount >= maxOutposts) {
-                    break;
-                }
-                int outpostFounded = m.era();
-                if (collapsed != -1 && outpostFounded >= collapsed) {
-                    break;
-                }
-                if (m.contracting() || m.perCapitaConsumption() <= 1e-6) {
-                    continue;
-                }
-                double surplus = m.perCapitaAvailable() - m.perCapitaConsumption();
-                if (surplus <= 0.0) {
-                    continue;
-                }
-
-                int remainingQuota = maxOutposts - createdCount;
-                int attemptsThisEra = Math.min(
-                        remainingQuota,
-                        1 + (int) Math.floor((surplus / m.perCapitaConsumption()) / surplusStep)
-                );
-
-                for (int a = 0; a < attemptsThisEra && createdCount < maxOutposts; a++) {
-                    int seqIdx = attemptSeq++;
-                    long outSeed = SeedUtils.mix64(
-                            corePoint.seed()
-                                    ^ ((seqIdx + 1L) * 0xD1B54A32D192ED03L)
-                                    ^ (outpostFounded * 0x9E3779B97F4A7C15L)
-                    );
-
-                    SettlementPoint hub = polityHubs.get(Math.floorMod(
-                            Long.hashCode(SeedUtils.mix64(outSeed ^ 0x55L)),
-                            polityHubs.size()
-                    ));
-
-                    double[] site = SettlementEvaluator.pickWeightedOutpostSite(
-                            worldSeed,
-                            sampler,
-                            outSeed,
-                            polityId,
-                            hub.chunkX(),
-                            hub.chunkZ(),
-                            localAnchors,
-                            params
-                    );
-                    if (site == null) {
-                        break;
-                    }
-                    int siteCx = (int) Math.floor(site[0]);
-                    int siteCz = (int) Math.floor(site[1]);
-                    if (!ChunkFieldSampler.allowMaritimeSite(
-                            sampler, outSeed, siteCx, siteCz, outpostFounded, localAnchors, params.minSpacingChunks()
-                    )) {
+            if (step == 1 || step % 5 == 0) {
+                List<RoadNode> roadNodes = new ArrayList<>(all.size());
+                for (MutableSettlement ms : all) {
+                    if (!ms.alive) {
                         continue;
                     }
-
-                    BiomeBand siteBiome = sampler.sampleChunkAtEra(siteCx, siteCz, outpostFounded);
-                    double roadBonus = RoadEvolutionEngine.computeRoadMigrationBonus(
-                            sampler, site[0], site[1], outpostFounded, knownRoads, ecoCfg.roads
-                    );
-                    double migrateChance = Math.clamp(
-                            SettlementEvaluator.computeMigrationProbability(
-                                    worldSeed,
-                                    polityId,
-                                    hub.chunkX(),
-                                    hub.chunkZ(),
-                                    hub.biome(),
-                                    site[0],
-                                    site[1],
-                                    siteBiome,
-                                    outpostFounded,
-                                    cursor,
-                                    coreLifecycle.peakEra(),
-                                    localAnchors,
-                                    params
-                            ) + roadBonus,
-                            0.02,
-                            0.96
-                    );
-                    if (ChunkFieldSampler.unit01(SeedUtils.mix64(outSeed ^ 0x99L)) >= migrateChance) {
-                        continue;
-                    }
-
-                    int outpostIdNum = createdCount++;
-                    String outpostCultureId = hub.cultureId();
-                    if (siteBiome != hub.biome()
-                            && ChunkFieldSampler.unit01(SeedUtils.mix64(outSeed ^ 0xC3L)) < 0.35) {
-                        String subId = currentCultureId + "_m" + gen + "_" + outpostIdNum;
-                        String parentId = hub.cultureId();
-                        outCultures.computeIfAbsent(
-                                subId,
-                                id -> createEvolvedCulture(
-                                        id,
-                                        parentId,
-                                        outpostFounded,
-                                        outSeed,
-                                        siteBiome.preferredStyle(),
-                                        cultureCfg
-                                )
-                        );
-                        outpostCultureId = subId;
-                    }
-
-                    SettlementPoint outpost = new SettlementPoint(
-                            settlementId + "_o" + outpostIdNum,
-                            polityId,
-                            outpostCultureId,
-                            origin.cellX(),
-                            origin.cellZ(),
-                            site[0],
-                            site[1],
-                            siteBiome,
-                            corePoint.style(),
-                            outSeed
-                    );
-                    localAnchors.add(outpost);
-                    polityHubs.add(outpost);
-                    outLifecycles.add(createLifecycleWithEconomy(
-                            worldSeed,
-                            sampler,
-                            outpost,
-                            outpostFounded,
-                            eraCount,
-                            localAnchors,
-                            knownRoads,
-                            ecoCfg,
-                            catalog,
-                            null
+                    double scale = Math.clamp(Math.sqrt(ms.population / 220.0), 0.35, 1.8);
+                    roadNodes.add(new RoadNode(
+                            ms.settlementId,
+                            ms.polityId,
+                            ms.chunkX,
+                            ms.chunkZ,
+                            ms.resourceMask,
+                            scale
                     ));
                 }
+                currentRoads = RoadEvolutionEngine.getOrBuildRoadsAtStep(
+                        worldSeed, geoSeed, geoTime, step, roadNodes
+                );
             }
 
-            if (collapsed == -1) {
-                break;
-            }
-            int hiatus = 3 + (int) Math.floor(ChunkFieldSampler.unit01(SeedUtils.mix64(genSeed ^ 31L)) * 7);
-            cursor = collapsed + hiatus;
-            gen++;
-        }
-    }
-
-    private static EvolvedCulture createEvolvedCulture(
-            String cultureId,
-            String parentCultureId,
-            int originEra,
-            long seed,
-            BiomeStyle style,
-            CultureGenConfig cultureCfg
-    ) {
-        CulturePhonology phonology = PhonologyGenerator.createPhonology(seed, style);
-        String name = PhonologyGenerator.generateWord(phonology, seed ^ 0x1111L, cultureCfg.countryNameSyllables).latin();
-        int rootSpan = Math.max(1, cultureCfg.maxRootSyllables - cultureCfg.minRootSyllables + 1);
-        int rootSyllables = cultureCfg.minRootSyllables
-                + (int) Math.floor(ChunkFieldSampler.unit01(SeedUtils.mix64(seed ^ 0x2222L)) * rootSpan);
-        String root = PhonologyGenerator.generateWord(phonology, seed ^ 0x3333L, rootSyllables).latin();
-        String motif = cultureCfg.architectureStyles.get(
-                Math.floorMod((int) seed, cultureCfg.architectureStyles.size())
-        );
-        String colorHex = String.format("#%06x", Math.floorMod((int) (seed ^ (seed >>> 24)), 0x1000000));
-        Culture culture = new Culture(
-                name,
-                root,
-                parentCultureId == null ? "Origin " + style : "Branched from " + parentCultureId,
-                motif,
-                colorHex,
-                List.copyOf(cultureCfg.defaultDeities),
-                "Dialect of " + root,
-                phonology
-        );
-        return new EvolvedCulture(cultureId, parentCultureId, originEra, culture);
-    }
-
-    private static void spawnFiguresForLifecycle(
-            SettlementLifecycle lifecycle,
-            List<EraMilestone> milestones,
-            Culture culture,
-            FigureGenConfig figureCfg,
-            List<EvolvedFigure> outFigures
-    ) {
-        SettlementPoint sp = lifecycle.point();
-        Polity carrier = new Polity(
-                sp.polityId(),
-                culture.name(),
-                sp.biome().name(),
-                sp.style().name(),
-                sp.biome().name(),
-                sp.seed()
-        );
-        for (EraMilestone ms : milestones) {
-            carrier.getHistory().add(new HistoryEvent(ms.era(), ms.description(), ms.eventType(), ""));
-        }
-        if (carrier.getHistory().isEmpty()) {
-            carrier.getHistory().add(new HistoryEvent(
-                    lifecycle.foundedEra(),
-                    "Founded " + sp.settlementId() + " in Era " + lifecycle.foundedEra(),
-                    "POLITY_RISE",
-                    ""
-            ));
-        }
-
-        List<Figure> generated = FigureGenerator.generateFigures(carrier, culture, figureCfg);
-        for (int i = 0; i < generated.size(); i++) {
-            HistoryEvent event = carrier.getHistory().get(i % carrier.getHistory().size());
-            outFigures.add(new EvolvedFigure(
-                    event.getEra(),
-                    sp.polityId(),
-                    sp.cultureId(),
-                    event.getEventType(),
-                    generated.get(i)
-            ));
-        }
-    }
-
-    private static SettlementLifecycle createLifecycleWithEconomy(
-            long worldSeed,
-            BiomeSampler sampler,
-            SettlementPoint sitePoint,
-            int foundedEra,
-            int eraCount,
-            List<SettlementPoint> knownAnchors,
-            List<RoadSegment> knownRoads,
-            EvolutionConfig ecoCfg,
-            ResourceCatalog catalog,
-            List<EraMilestone> outMilestones
-    ) {
-        List<ResourceDeposit> deposits = ChunkFieldSampler.buildDepositsForSite(
-                worldSeed,
-                sitePoint.settlementId(),
-                sitePoint.seed(),
-                sitePoint.biome(),
-                sitePoint.chunkX(),
-                sitePoint.chunkZ(),
-                sitePoint.polityId(),
-                ecoCfg,
-                catalog
-        );
-
-        long geoSeed = SeedUtils.getGeoSeed(worldSeed);
-        Map<String, Long> polityResourceMasks = new HashMap<>();
-        long selfMask = ChunkFieldSampler.sampleLocalResourceMask(
-                geoSeed,
-                sampler,
-                (int) Math.floor(sitePoint.chunkX()),
-                (int) Math.floor(sitePoint.chunkZ()),
-                foundedEra,
-                catalog
-        );
-        polityResourceMasks.put(sitePoint.polityId(), selfMask);
-
-        List<String> tradingPolities = new ArrayList<>(MAX_TRADE_PARTNERS + 1);
-        tradingPolities.add(sitePoint.polityId());
-        for (SettlementPoint other : knownAnchors) {
-            long otherMask = ChunkFieldSampler.sampleLocalResourceMask(
-                    geoSeed,
-                    sampler,
-                    (int) Math.floor(other.chunkX()),
-                    (int) Math.floor(other.chunkZ()),
-                    foundedEra,
-                    catalog
-            );
-            polityResourceMasks.merge(other.polityId(), otherMask, (a, b) -> a | b);
-            if (tradingPolities.size() <= MAX_TRADE_PARTNERS
-                    && !tradingPolities.contains(other.polityId())) {
-                tradingPolities.add(other.polityId());
-            }
-        }
-
-        EventDrivenTimeline sim = simulateEventDrivenTimeline(
-                worldSeed,
-                sitePoint,
-                foundedEra,
-                eraCount,
-                deposits,
-                tradingPolities,
-                polityResourceMasks,
-                catalog,
-                knownRoads,
-                ecoCfg
-        );
-        if (outMilestones != null) {
-            outMilestones.addAll(sim.milestones());
-        }
-        return new SettlementLifecycle(
-                sitePoint,
-                sim.foundedEra(),
-                sim.peakEra(),
-                sim.collapsedEra(),
-                sim.eraMetrics()
-        );
-    }
-
-    private static EventDrivenTimeline simulateEventDrivenTimeline(
-            long worldSeed,
-            SettlementPoint self,
-            int foundedEra,
-            int eraCount,
-            List<ResourceDeposit> deposits,
-            List<String> allPolityIds,
-            Map<String, Long> polityResourceMasks,
-            ResourceCatalog catalog,
-            List<RoadSegment> knownRoads,
-            EvolutionConfig ecoCfg
-    ) {
-        EvolutionConfig.PopulationSettings p = ecoCfg.population;
-        List<EraSiteMetrics> timeline = new ArrayList<>(Math.max(0, eraCount - foundedEra));
-        List<EraMilestone> milestones = new ArrayList<>();
-
-        double[] remaining = new double[deposits.size()];
-        boolean[] hiddenUnlocked = new boolean[deposits.size()];
-        for (int i = 0; i < deposits.size(); i++) {
-            remaining[i] = deposits.get(i).baseReserve();
-        }
-
-        double population = p.initialPopulation;
-        double techLevel = p.initialTechLevel;
-        int[] eraRef = {foundedEra};
-        double roadBonus = ecoCfg.roads != null ? ecoCfg.roads.crossPolityAttitudeBonus : 0.0;
-        BiFunction<String, String, Double> attitudeLookup = (owner, partner) -> {
-            double base = deterministicTradeAttitude(worldSeed, owner, partner, ecoCfg.trade);
-            if (roadBonus > 0.0 && RoadEvolutionEngine.hasCrossPolityRoad(owner, partner, eraRef[0], knownRoads)) {
-                return Math.min(1.0, base + roadBonus);
-            }
-            return base;
-        };
-        ToLongFunction<String> resourceMaskLookup =
-                pid -> polityResourceMasks != null ? polityResourceMasks.getOrDefault(pid, 0L) : 0L;
-
-        double initConsumption = p.baseConsumptionPerCapita * (1.0 + techLevel * p.techConsumptionFactor);
-        double initPopScale = Math.sqrt(Math.max(0.0, population) / p.scaleRefPopulation);
-        double initTechReach = 0.72 + Math.min(0.85, techLevel * 0.14);
-        double initScale = Math.clamp(initPopScale * initTechReach, p.minScaleFactor, p.maxScaleFactor);
-
-        timeline.add(new EraSiteMetrics(
-                foundedEra,
-                population,
-                techLevel,
-                0.0,
-                initConsumption,
-                population,
-                false,
-                false,
-                initScale
-        ));
-        milestones.add(new EraMilestone(foundedEra, "POLITY_RISE", "Founded " + self.settlementId()));
-
-        int currentEra = foundedEra + 1;
-        int stepsInEra = 0;
-        int distressSteps = 0;
-        boolean polityRisen = false;
-        boolean figureActive = true;
-        int figureTenureSteps = 0;
-        double figureRenown = 20.0;
-
-        int peakEra = foundedEra;
-        double bestScale = initScale;
-        int collapsedEra = -1;
-
-        while (currentEra < eraCount) {
-            eraRef[0] = currentEra;
-            stepsInEra++;
-            figureTenureSteps++;
-
-            techLevel += p.techBaseGainPerEra + Math.log1p(population) * p.techLogPopFactor;
-
-            boolean discoveredNew = false;
-            for (int i = 0; i < deposits.size(); i++) {
-                ResourceDeposit dep = deposits.get(i);
-                if (!hiddenUnlocked[i] && techLevel >= dep.unlockTechLevel()) {
-                    hiddenUnlocked[i] = true;
-                    remaining[i] += dep.hiddenReserve();
-                    discoveredNew = true;
-                }
-            }
-
-            double totalAvailable = 0.0;
-            for (int i = 0; i < deposits.size(); i++) {
-                ResourceDeposit dep = deposits.get(i);
-                double grossSupply = dep.availableSupply(remaining[i], techLevel);
-                if (grossSupply <= 0.0) {
+            Map<String, Long> polityMasks = new HashMap<>();
+            Map<String, Integer> politySiteCounts = new HashMap<>();
+            for (MutableSettlement ms : all) {
+                if (!ms.alive) {
                     continue;
                 }
-                totalAvailable += computeSharedResourceSupply(
-                        grossSupply,
-                        dep.resourceKind(),
-                        catalog,
-                        self.polityId(),
-                        dep.ownerPolityId(),
-                        attitudeLookup,
-                        allPolityIds,
-                        resourceMaskLookup,
-                        ecoCfg.trade
-                );
+                polityMasks.merge(ms.polityId, ms.resourceMask, (a, b) -> a | b);
+                politySiteCounts.merge(ms.polityId, 1, Integer::sum);
             }
 
-            double consumptionPerCapita = p.baseConsumptionPerCapita * (1.0 + techLevel * p.techConsumptionFactor);
-            double perCapitaAvailable = population > 1e-6 ? (totalAvailable / population) : 0.0;
-            double carryingCapacity = consumptionPerCapita > 1e-6 ? (totalAvailable / consumptionPerCapita) : 0.0;
+            List<MutableSettlement> newlyFounded = new ArrayList<>();
+            for (MutableSettlement ms : all) {
+                if (!ms.alive) {
+                    continue;
+                }
+                int diverseKinds = Long.bitCount(polityMasks.getOrDefault(ms.polityId, ms.resourceMask));
 
-            double totalDemand = population * consumptionPerCapita;
-            double consumedRatio = totalAvailable > 1e-6 ? Math.min(1.0, totalDemand / totalAvailable) : 0.0;
-            for (int i = 0; i < deposits.size(); i++) {
-                ResourceDeposit dep = deposits.get(i);
-                double grossSupply = dep.availableSupply(remaining[i], techLevel);
-                remaining[i] = Math.max(
-                        0.0,
-                        remaining[i] - grossSupply * consumedRatio * p.depletionFactor * STEP_DEPLETION_SCALE
+                double magicAffinity = 0.35 + 0.95 * unit01(mix64(ms.seed ^ 0xA11CE5L));
+                double techAffinity = 0.55 + 0.70 * unit01(mix64(ms.seed ^ 0xB0B7E3L));
+                ms.techLevel += (0.011 + 0.0022 * Math.log1p(ms.population)) * techAffinity;
+                ms.magicLevel += (0.009 + 0.0020 * Math.log1p(ms.population)) * magicAffinity;
+
+                double militaryMult = ms.magicTier() == MagicTier.DEMON_SUMMON
+                        ? (1.0 + DEMON_MILITARY_BONUS)
+                        : (ms.magicTier() == MagicTier.GOD_DEMON ? 1.85 : 1.0);
+
+                double shock = computeShockAt(anomalies, ms.chunkX, ms.chunkZ, step);
+                if (shock > 0.0) {
+                    ms.population *= Math.max(0.05, 1.0 - shock * 0.45);
+                    ms.reserve *= Math.max(0.10, 1.0 - shock * 0.30);
+                }
+
+                double harvest = Math.min(
+                        ms.reserve,
+                        (32.0 + diverseKinds * 9.5) * (0.85 + 0.15 * militaryMult)
                 );
-            }
+                ms.reserve = Math.max(400.0, ms.reserve - harvest * 0.08 + 26.0 + diverseKinds * 6.0);
+                double demand = ms.population * (0.20 + ms.techLevel * 0.014);
 
-            boolean contracting = false;
-            if (perCapitaAvailable >= consumptionPerCapita) {
-                double surplusRatio = Math.min(1.2, (perCapitaAvailable - consumptionPerCapita) / consumptionPerCapita);
-                double techGrowthCap = p.maxTechGrowthCapBase
-                        + Math.min(p.maxTechGrowthCapBonus, techLevel * p.techGrowthPerLevel);
-                double growthRate = Math.min(techGrowthCap, surplusRatio * (0.06 + techLevel * 0.025));
-                population *= (1.0 + growthRate);
-                figureRenown += 6.0 + surplusRatio * 8.0;
-                distressSteps = Math.max(0, distressSteps - 2);
-            } else if (discoveredNew) {
-                population = Math.max(population, carryingCapacity);
-                figureRenown += 18.0;
-                distressSteps = 0;
-            } else {
-                contracting = true;
-                double rawDecay = Math.min(p.maxDecayRate, p.baseDecayRate + 0.14 / (1.0 + techLevel * 0.5));
-                double stepDecay = rawDecay * STEP_DECAY_SCALE;
-                double floorPop = Math.max(carryingCapacity, p.collapsePopulationThreshold * 0.85);
-                population = Math.max(floorPop, population * (1.0 - stepDecay));
-                figureRenown -= 5.0;
-                if (population < p.collapsePopulationThreshold) {
-                    distressSteps++;
+                if (harvest >= demand) {
+                    double surplusRatio = Math.min(1.0, (harvest - demand) / Math.max(1.0, demand));
+                    ms.population *= (1.0 + Math.min(0.085, 0.018 + surplusRatio * 0.055));
                 } else {
-                    distressSteps = Math.max(0, distressSteps - 1);
+                    ms.population *= 0.94;
                 }
-            }
 
-            double popScale = Math.sqrt(Math.max(0.0, population) / p.scaleRefPopulation);
-            double techReach = 0.72 + Math.min(0.85, techLevel * 0.14);
-            double scaleFactor = Math.clamp(popScale * techReach, p.minScaleFactor, p.maxScaleFactor);
-
-            String shiftType = null;
-            String shiftDesc = null;
-
-            boolean collapsedNow = population < p.collapsePopulationThreshold
-                    && distressSteps >= COLLAPSE_GRACE_STEPS;
-            if (collapsedNow) {
-                shiftType = "POLITY_FALL";
-                shiftDesc = self.polityId() + " declined below collapse threshold";
-            } else if (stepsInEra >= MIN_STEPS_BETWEEN_ERAS) {
-                if (!polityRisen && (scaleFactor >= POLITY_RISE_SCALE_THRESHOLD || discoveredNew)) {
-                    polityRisen = true;
-                    shiftType = "POLITY_RISE";
-                    shiftDesc = discoveredNew
-                            ? self.polityId() + " rose after discovering new resources"
-                            : self.polityId() + " rose into a major power";
-                } else if (figureActive && figureRenown >= FIGURE_RISE_RENOWN) {
-                    shiftType = "FIGURE_RISE";
-                    shiftDesc = "A prominent figure rose in " + self.polityId();
-                    figureRenown = 35.0;
-                } else if (figureActive && (figureRenown <= FIGURE_FALL_RENOWN || figureTenureSteps >= FIGURE_MAX_TENURE_STEPS)) {
-                    shiftType = "FIGURE_FALL";
-                    shiftDesc = "A leading figure fell from prominence in " + self.polityId();
-                    figureActive = false;
-                } else if (!figureActive && stepsInEra >= FIGURE_SUCCESSION_COOLDOWN_STEPS) {
-                    figureActive = true;
-                    figureTenureSteps = 0;
-                    figureRenown = 30.0;
-                    shiftType = "FIGURE_RISE";
-                    shiftDesc = "A new figure emerged in " + self.polityId();
-                } else if (stepsInEra >= MAX_STEPS_WITHOUT_EVENT) {
-                    shiftType = contracting ? "POLITY_FALL" : "POLITY_RISE";
-                    shiftDesc = contracting
-                            ? self.polityId() + " entered prolonged contraction"
-                            : self.polityId() + " consolidated regional influence";
-                }
-            }
-
-            if (shiftType != null) {
-                timeline.add(new EraSiteMetrics(
-                        currentEra,
-                        population,
-                        techLevel,
-                        perCapitaAvailable,
-                        consumptionPerCapita,
-                        carryingCapacity,
-                        contracting,
-                        discoveredNew,
-                        scaleFactor
-                ));
-                milestones.add(new EraMilestone(currentEra, shiftType, shiftDesc));
-                if (scaleFactor > bestScale) {
-                    bestScale = scaleFactor;
-                    peakEra = currentEra;
-                }
-                if (collapsedEra == -1 && collapsedNow) {
-                    collapsedEra = currentEra;
-                }
-                currentEra++;
-                stepsInEra = 0;
-            }
-        }
-        return new EventDrivenTimeline(foundedEra, peakEra, collapsedEra, timeline, milestones);
-    }
-
-    private static double[] pickNearbyLandPoint(
-            BiomeSampler sampler,
-            long seed,
-            double originX,
-            double originZ,
-            double minDist,
-            double maxDist
-    ) {
-        double fallbackX = originX;
-        double fallbackZ = originZ;
-        for (int attempt = 0; attempt < 12; attempt++) {
-            long s = SeedUtils.mix64(seed ^ (attempt * 0x9E3779B97F4A7C15L));
-            double angle = ChunkFieldSampler.unit01(s) * Math.PI * 2.0;
-            double dist = minDist + ChunkFieldSampler.unit01(SeedUtils.mix64(s ^ 7L)) * (maxDist - minDist);
-            double cx = originX + Math.cos(angle) * dist;
-            double cz = originZ + Math.sin(angle) * dist;
-            if (attempt == 0) {
-                fallbackX = cx;
-                fallbackZ = cz;
-            }
-            if (sampler.sampleChunk((int) Math.floor(cx), (int) Math.floor(cz)) != BiomeBand.OCEAN) {
-                return new double[]{cx, cz};
-            }
-        }
-        return new double[]{fallbackX, fallbackZ};
-    }
-
-    private static SettlementLifecycle findEncirclingPolity(
-            SettlementLifecycle target,
-            List<SettlementLifecycle> all,
-            int era
-    ) {
-        String targetPid = target.point().polityId();
-        double tx = target.point().chunkX();
-        double tz = target.point().chunkZ();
-
-        Map<String, List<SettlementLifecycle>> byOtherPolity = new HashMap<>();
-        for (SettlementLifecycle other : all) {
-            if (!other.isActiveAt(era)) {
-                continue;
-            }
-            String opid = other.point().polityId();
-            if (opid.equals(targetPid)) {
-                continue;
-            }
-            if (Math.hypot(other.point().chunkX() - tx, other.point().chunkZ() - tz) <= 85.0) {
-                byOtherPolity.computeIfAbsent(opid, k -> new ArrayList<>()).add(other);
-            }
-        }
-
-        for (List<SettlementLifecycle> group : byOtherPolity.values()) {
-            if (group.size() < 2) {
-                continue;
-            }
-            for (int i = 0; i < group.size(); i++) {
-                double ax = group.get(i).point().chunkX() - tx;
-                double az = group.get(i).point().chunkZ() - tz;
-                double la = Math.hypot(ax, az);
-                if (la < 1e-3) {
+                if (ms.population < 22.0) {
+                    ms.alive = false;
                     continue;
                 }
-                for (int j = i + 1; j < group.size(); j++) {
-                    double bx = group.get(j).point().chunkX() - tx;
-                    double bz = group.get(j).point().chunkZ() - tz;
-                    double lb = Math.hypot(bx, bz);
-                    if (lb < 1e-3) {
-                        continue;
+
+                int ownedCount = politySiteCounts.getOrDefault(ms.polityId, 1);
+                if (ms.population >= MIN_MIGRATION_POPULATION
+                        && ownedCount < MAX_OUTPOSTS_PER_POLITY
+                        && harvest > demand) {
+                    MutableSettlement child = tryMigrateOutpost(
+                            worldSeed,
+                            geoSeed,
+                            geoTime,
+                            step,
+                            ms,
+                            all,
+                            newlyFounded,
+                            currentRoads,
+                            culturePhonologies
+                    );
+                    if (child != null) {
+                        newlyFounded.add(child);
+                        politySiteCounts.put(ms.polityId, ownedCount + 1);
                     }
-                    if ((ax * bx + az * bz) / (la * lb) < -0.5) {
-                        return group.get(i);
+                }
+
+                if (ms.magicTier() == MagicTier.GOD_DEMON
+                        && unit01(mix64(ms.seed ^ (step * 0x9E3779B97F4A7C15L) ^ 0x60DDE0L)) < 0.004) {
+                    double radius = sampleRadiusAroundMean(
+                            ms.seed ^ step,
+                            WorldScaleConstants.MEAN_GOD_DEMON_RADIUS_CHUNKS,
+                            0.35,
+                            WorldScaleConstants.AREA_CHUNKS * 2.0,
+                            WorldScaleConstants.LOCAL_CHUNKS
+                    );
+                    int duration = 80 + (int) Math.floor(unit01(mix64(ms.seed ^ (step * 7L))) * 170);
+                    anomalies.add(new GeoAnomaly(
+                            "GD_" + ms.polityId + "_" + step,
+                            false,
+                            ms.chunkX,
+                            ms.chunkZ,
+                            radius,
+                            step,
+                            duration,
+                            95,
+                            -0.18f,
+                            0.12f,
+                            0.25
+                    ));
+                    chronicles.add(new ChronicleEntry(
+                            step,
+                            year,
+                            "GOD_DEMON_RITUAL",
+                            ms.polityId,
+                            ms.polityId + " reshaped terrain across "
+                                    + WorldScaleConstants.formatGameLength(radius * 2.0)
+                    ));
+                }
+            }
+            all.addAll(newlyFounded);
+
+            updateAscensions(
+                    worldSeed,
+                    step,
+                    year,
+                    all,
+                    currentRoads,
+                    polityTiers,
+                    leagueMembersByPolity,
+                    cultureStableSteps,
+                    cultureTiers,
+                    culturePhonologies,
+                    cultureLatinNames,
+                    cultureIpaNames,
+                    chronicles
+            );
+        }
+
+        List<SettlementSnapshot> finalSnapshots = new ArrayList<>(all.size());
+        Map<String, Integer> finalCounts = new HashMap<>();
+        for (MutableSettlement ms : all) {
+            if (ms.alive) {
+                finalCounts.merge(ms.polityId, 1, Integer::sum);
+            }
+            finalSnapshots.add(new SettlementSnapshot(
+                    ms.settlementId,
+                    ms.displayName,
+                    ms.ipaName,
+                    ms.polityId,
+                    ms.cultureId,
+                    ms.chunkX,
+                    ms.chunkZ,
+                    ms.resourceMask,
+                    ms.population,
+                    ms.techLevel,
+                    ms.magicLevel,
+                    ms.magicTier(),
+                    ms.alive
+            ));
+        }
+
+        Map<String, PolityState> finalPolities = new LinkedHashMap<>();
+        for (Map.Entry<String, PolityTier> e : polityTiers.entrySet()) {
+            String pid = e.getKey();
+            double radius = sampleRadiusAroundMean(
+                    worldSeed ^ pid.hashCode(),
+                    WorldScaleConstants.MEAN_CITY_STATE_RADIUS_CHUNKS,
+                    0.35,
+                    WorldScaleConstants.AREA_CHUNKS,
+                    WorldScaleConstants.LOCAL_CHUNKS * 1.5
+            );
+            finalPolities.put(pid, new PolityState(
+                    pid,
+                    polityCulture.getOrDefault(pid, ""),
+                    e.getValue(),
+                    radius,
+                    finalCounts.getOrDefault(pid, 0),
+                    leagueMembersByPolity.getOrDefault(pid, List.of())
+            ));
+        }
+
+        Map<String, CultureState> finalCultures = new LinkedHashMap<>();
+        for (Map.Entry<String, CultureTier> e : cultureTiers.entrySet()) {
+            String cid = e.getKey();
+            finalCultures.put(cid, new CultureState(
+                    cid,
+                    cultureLatinNames.getOrDefault(cid, cid),
+                    cultureIpaNames.getOrDefault(cid, ""),
+                    e.getValue(),
+                    cultureStableSteps.getOrDefault(cid, 0),
+                    culturePhonologies.get(cid)
+            ));
+        }
+
+        return new EvolutionResult(
+                clampedTarget,
+                clampedTarget * YEARS_PER_STEP,
+                finalSnapshots,
+                finalPolities,
+                finalCultures,
+                currentRoads,
+                anomalies,
+                chronicles
+        );
+    }
+
+    private static void updateAscensions(
+            long worldSeed,
+            int step,
+            int year,
+            List<MutableSettlement> all,
+            List<RoadSegment> roads,
+            Map<String, PolityTier> polityTiers,
+            Map<String, List<String>> leagueMembersByPolity,
+            Map<String, Integer> cultureStableSteps,
+            Map<String, CultureTier> cultureTiers,
+            Map<String, CulturePhonology> culturePhonologies,
+            Map<String, String> cultureLatinNames,
+            Map<String, String> cultureIpaNames,
+            List<ChronicleEntry> chronicles
+    ) {
+        Map<String, List<MutableSettlement>> byPolity = new LinkedHashMap<>();
+        for (MutableSettlement ms : all) {
+            if (ms.alive) {
+                byPolity.computeIfAbsent(ms.polityId, k -> new ArrayList<>()).add(ms);
+            }
+        }
+
+        Set<String> nationGradeCultures = new HashSet<>();
+        for (Map.Entry<String, List<MutableSettlement>> entry : byPolity.entrySet()) {
+            String pid = entry.getKey();
+            List<MutableSettlement> sites = entry.getValue();
+            PolityTier curTier = polityTiers.getOrDefault(pid, PolityTier.SETTLEMENT);
+
+            double maxTech = 0.0;
+            double maxMagic = 0.0;
+            for (MutableSettlement s : sites) {
+                maxTech = Math.max(maxTech, s.techLevel);
+                maxMagic = Math.max(maxMagic, s.magicLevel);
+            }
+
+            boolean bronzeOrDemon = maxTech >= BRONZE_WEAPON_TECH || maxMagic >= DEMON_SUMMON_MAGIC;
+            boolean ironOrGodDemon = maxTech >= IRON_WEAPON_TECH || maxMagic >= GOD_DEMON_MAGIC;
+
+            if (curTier == PolityTier.SETTLEMENT
+                    && sites.size() >= CITY_STATE_MIN_SETTLEMENTS
+                    && bronzeOrDemon) {
+                curTier = PolityTier.CITY_STATE;
+                polityTiers.put(pid, curTier);
+                chronicles.add(new ChronicleEntry(
+                        step,
+                        year,
+                        "CITY_STATE_FORMED",
+                        pid,
+                        pid + " formed a city-state across " + sites.size() + " settlements"
+                ));
+            }
+
+            if (curTier == PolityTier.CITY_STATE && ironOrGodDemon) {
+                double mainRatio = mainConnectedTerritoryRatio(
+                        sites,
+                        WorldScaleConstants.MEAN_CITY_STATE_RADIUS_CHUNKS
+                );
+                if (sites.size() >= 4 && mainRatio >= MAIN_TERRITORY_MIN_RATIO) {
+                    curTier = PolityTier.STATE;
+                    polityTiers.put(pid, curTier);
+                    chronicles.add(new ChronicleEntry(
+                            step,
+                            year,
+                            "STATE_FORMED",
+                            pid,
+                            pid + " unified into a state"
+                    ));
+                } else {
+                    List<String> partners = findAlignedCityStates(
+                            worldSeed, pid, step, byPolity, polityTiers, roads
+                    );
+                    if (!partners.isEmpty()) {
+                        curTier = PolityTier.LEAGUE;
+                        polityTiers.put(pid, curTier);
+                        List<String> members = new ArrayList<>(partners.size() + 1);
+                        members.add(pid);
+                        members.addAll(partners);
+                        leagueMembersByPolity.put(pid, members);
+                        chronicles.add(new ChronicleEntry(
+                                step,
+                                year,
+                                "LEAGUE_FORMED",
+                                pid,
+                                pid + " formed a league of " + members.size() + " city-states"
+                        ));
                     }
                 }
             }
+
+            if (curTier == PolityTier.STATE || curTier == PolityTier.LEAGUE) {
+                nationGradeCultures.add(sites.getFirst().cultureId);
+            }
+        }
+
+        for (String cid : cultureTiers.keySet()) {
+            if (nationGradeCultures.contains(cid)) {
+                int stable = cultureStableSteps.getOrDefault(cid, 0) + 1;
+                cultureStableSteps.put(cid, stable);
+                if (stable >= NATION_MIN_STABLE_STEPS
+                        && cultureTiers.get(cid) == CultureTier.LOCAL_CULTURE) {
+                    cultureTiers.put(cid, CultureTier.NATION_PEOPLE);
+                    CulturePhonology base = culturePhonologies.get(cid);
+                    long shiftSeed = mix64(worldSeed ^ (cid.hashCode() * 0x9E3779B97F4A7C15L) ^ step);
+                    CulturePhonology evolved = PhonologyGenerator.evolvePhonology(base, shiftSeed);
+                    int syllables = 2 + Math.floorMod((int) shiftSeed, 2);
+                    GeneratedWord nationWord = PhonologyGenerator.generateWord(
+                            evolved,
+                            shiftSeed ^ 0x4E4154L,
+                            syllables
+                    );
+
+                    String oldName = cultureLatinNames.getOrDefault(cid, cid);
+                    culturePhonologies.put(cid, evolved);
+                    cultureLatinNames.put(cid, nationWord.latin());
+                    cultureIpaNames.put(cid, nationWord.ipa());
+
+                    chronicles.add(new ChronicleEntry(
+                            step,
+                            year,
+                            "NATION_PEOPLE_EMERGED",
+                            cid,
+                            oldName + " coalesced into nation-people "
+                                    + nationWord.latin() + " " + nationWord.ipa()
+                    ));
+                }
+            }
+        }
+    }
+
+    private static double mainConnectedTerritoryRatio(List<MutableSettlement> sites, double linkRadius) {
+        if (sites.isEmpty()) {
+            return 0.0;
+        }
+        int n = sites.size();
+        boolean[] visited = new boolean[n];
+        int largest = 0;
+        for (int i = 0; i < n; i++) {
+            if (visited[i]) {
+                continue;
+            }
+            int count = 0;
+            Deque<Integer> queue = new ArrayDeque<>();
+            queue.add(i);
+            visited[i] = true;
+            while (!queue.isEmpty()) {
+                int cur = queue.poll();
+                count++;
+                MutableSettlement a = sites.get(cur);
+                for (int j = 0; j < n; j++) {
+                    if (visited[j]) {
+                        continue;
+                    }
+                    MutableSettlement b = sites.get(j);
+                    if (Math.hypot(a.chunkX - b.chunkX, a.chunkZ - b.chunkZ) <= linkRadius * 1.4) {
+                        visited[j] = true;
+                        queue.add(j);
+                    }
+                }
+            }
+            if (count > largest) {
+                largest = count;
+            }
+        }
+        return largest / (double) n;
+    }
+
+    private static List<String> findAlignedCityStates(
+            long worldSeed,
+            String selfPolityId,
+            int step,
+            Map<String, List<MutableSettlement>> byPolity,
+            Map<String, PolityTier> polityTiers,
+            List<RoadSegment> roads
+    ) {
+        List<String> aligned = new ArrayList<>();
+        for (Map.Entry<String, List<MutableSettlement>> entry : byPolity.entrySet()) {
+            String otherId = entry.getKey();
+            if (otherId.equals(selfPolityId)) {
+                continue;
+            }
+            PolityTier otherTier = polityTiers.getOrDefault(otherId, PolityTier.SETTLEMENT);
+            if (otherTier != PolityTier.CITY_STATE && otherTier != PolityTier.LEAGUE) {
+                continue;
+            }
+            if (!RoadEvolutionEngine.hasCrossPolityRoad(selfPolityId, otherId, step, roads)) {
+                continue;
+            }
+            double attitude = RoadEvolutionEngine.deterministicAttitude(worldSeed, selfPolityId, otherId);
+            if (attitude + RoadEvolutionEngine.CROSS_POLITY_ATTITUDE_BONUS >= LEAGUE_MIN_ATTITUDE) {
+                aligned.add(otherId);
+            }
+        }
+        return aligned;
+    }
+
+    private static MutableSettlement tryMigrateOutpost(
+            long worldSeed,
+            long geoSeed,
+            double geoTime,
+            int step,
+            MutableSettlement parent,
+            List<MutableSettlement> existingSites,
+            List<MutableSettlement> pendingNewSites,
+            List<RoadSegment> roads,
+            Map<String, CulturePhonology> culturePhonologies
+    ) {
+        for (int attempt = 0; attempt < 8; attempt++) {
+            long mSeed = mix64(
+                    worldSeed
+                            ^ parent.seed
+                            ^ (step * 0xD1B54A32D192ED03L)
+                            ^ (attempt * 0x9E3779B97F4A7C15L)
+                            ^ 0x7711L
+            );
+            double angle = unit01(mSeed) * Math.PI * 2.0;
+            double dist = 72.0 + unit01(mix64(mSeed ^ 0x11L)) * 148.0;
+            double tx = parent.chunkX + Math.cos(angle) * dist;
+            double tz = parent.chunkZ + Math.sin(angle) * dist;
+
+            int cx = (int) Math.floor(tx);
+            int cz = (int) Math.floor(tz);
+            int ax = Math.floorDiv(cx, WorldScaleConstants.AREA_CHUNKS);
+            int az = Math.floorDiv(cz, WorldScaleConstants.AREA_CHUNKS);
+            AreaField field = TerrainSimulator.getOrComputeArea(geoSeed, ax, az, geoTime);
+            int lx = Math.floorMod(cx, WorldScaleConstants.AREA_CHUNKS);
+            int lz = Math.floorMod(cz, WorldScaleConstants.AREA_CHUNKS);
+            int idx = field.index(lx, lz);
+            int elev = field.elevMilli()[idx];
+
+            // 深海 (< -50) 拒绝；浅海 [-50, 0) 以陆地概率的 1/3 生成海旅部落
+            if (elev < SettlementEvaluator.DEEP_OCEAN_MAX_ELEV_MILLI) {
+                continue;
+            }
+            boolean isMaritime = elev < SettlementEvaluator.SHALLOW_SEA_MAX_ELEV_MILLI;
+            if (isMaritime) {
+                double maritimeRoll = unit01(mix64(mSeed ^ 0x4D41524954494D45L));
+                if (maritimeRoll >= SettlementEvaluator.MARITIME_SPAWN_CHANCE) {
+                    continue;
+                }
+            }
+
+            if (isTooCloseToAny(tx, tz, isMaritime, existingSites)
+                    || isTooCloseToAny(tx, tz, isMaritime, pendingNewSites)) {
+                continue;
+            }
+
+            double roadBonus = RoadEvolutionEngine.computeRoadMigrationBonus(tx, tz, step, roads);
+            double chance = Math.clamp(0.14 + roadBonus, 0.05, 0.72);
+            if (unit01(mix64(mSeed ^ 0x22L)) >= chance) {
+                return null;
+            }
+
+            double movedPop = parent.population * MIGRATION_SPLIT_RATIO;
+            parent.population -= movedPop;
+            int seq = parent.outpostSeq++;
+
+            long shiftSeed = mix64(mSeed ^ (step * 0x94D049BB133111EBL));
+            CulturePhonology parentPhonology = culturePhonologies.get(parent.cultureId);
+            CulturePhonology dialect = PhonologyGenerator.evolvePhonology(parentPhonology, shiftSeed);
+            AccentProfile newAccent = PhonologyGenerator.sampleAccentFromTerrain(geoSeed, geoTime, cx, cz);
+            CulturePhonology localized = PhonologyGenerator.createPhonology(
+                    shiftSeed ^ 0x517E01L,
+                    dialect.style(),
+                    newAccent
+            );
+            GeneratedWord childWord = PhonologyGenerator.generateWord(localized, mSeed ^ 0x5E7702L, 2);
+
+            MutableSettlement child = new MutableSettlement(
+                    parent.settlementId + "_m" + seq,
+                    childWord.latin(),
+                    childWord.ipa(),
+                    parent.polityId,
+                    parent.cultureId,
+                    tx,
+                    tz,
+                    field.resourceMasks()[idx],
+                    mSeed,
+                    isMaritime
+            );
+            child.population = movedPop;
+            child.techLevel = parent.techLevel * 0.92;
+            child.magicLevel = parent.magicLevel * 0.92;
+            return child;
         }
         return null;
+    }
+
+    private static boolean isTooCloseToAny(
+            double x,
+            double z,
+            boolean maritime,
+            List<MutableSettlement> sites
+    ) {
+        for (MutableSettlement other : sites) {
+            if (!other.alive) {
+                continue;
+            }
+            double spacing = (maritime || other.maritimeTribe)
+                    ? MIN_OUTPOST_SPACING_CHUNKS * SettlementEvaluator.MARITIME_EXCLUSION_MULTIPLIER
+                    : MIN_OUTPOST_SPACING_CHUNKS;
+            double dx = x - other.chunkX;
+            double dz = z - other.chunkZ;
+            if (dx * dx + dz * dz < spacing * spacing) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static GeoAnomaly triggerEpochalEvent(
+            long worldSeed,
+            int step,
+            int year,
+            List<MutableSettlement> all,
+            List<ChronicleEntry> chronicles
+    ) {
+        MutableSettlement anchor = all.get(Math.floorMod((int) worldSeed, all.size()));
+        double radius = sampleRadiusAroundMean(
+                worldSeed ^ 0xE90C4A1L,
+                WorldScaleConstants.MEAN_EPOCHAL_RADIUS_CHUNKS,
+                0.35,
+                WorldScaleConstants.MIN_EPOCHAL_RADIUS_CHUNKS,
+                WorldScaleConstants.LANDY_CHUNKS * 0.625
+        );
+        boolean collapseType = unit01(mix64(worldSeed ^ 0xE90C4A2L)) < 0.5;
+        int duration = 250 + (int) Math.floor(unit01(mix64(worldSeed ^ 0xE90C4A3L)) * 250);
+
+        GeoAnomaly anomaly = new GeoAnomaly(
+                "EPOCHAL_" + step,
+                true,
+                anchor.chunkX,
+                anchor.chunkZ,
+                radius,
+                step,
+                duration,
+                collapseType ? 0 : -160,
+                collapseType ? 0.0f : -0.35f,
+                collapseType ? 0.0f : -0.25f,
+                collapseType ? 0.92 : 0.35
+        );
+        chronicles.add(new ChronicleEntry(
+                step,
+                year,
+                collapseType ? "EPOCHAL_COLLAPSE" : "EPOCHAL_CLIMATE_SHIFT",
+                anomaly.id(),
+                "Epochal upheaval swept across " + WorldScaleConstants.formatGameLength(radius * 2.0)
+        ));
+        return anomaly;
+    }
+
+    private static double computeShockAt(List<GeoAnomaly> anomalies, double x, double z, int step) {
+        double maxShock = 0.0;
+        for (GeoAnomaly a : anomalies) {
+            double w = a.weightAt(x, z, step);
+            if (w > 0.0) {
+                maxShock = Math.max(maxShock, w * a.civilizationShock());
+            }
+        }
+        return maxShock;
+    }
+
+    public static double sampleRadiusAroundMean(
+            long seed,
+            double meanRadius,
+            double spreadRatio,
+            double hardMin,
+            double hardMax
+    ) {
+        double u1 = unit01(mix64(seed ^ 0xA24BAED4963EE407L));
+        double u2 = unit01(mix64(seed ^ 0x9FB21C651E98DF25L));
+        double centered = (u1 + u2) - 1.0;
+        return Math.clamp(meanRadius * (1.0 + centered * spreadRatio), hardMin, hardMax);
+    }
+
+    private static long mix64(long z) {
+        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+        return z ^ (z >>> 31);
+    }
+
+    private static double unit01(long hash) {
+        return (hash >>> 11) * (1.0 / (1L << 53));
     }
 }
