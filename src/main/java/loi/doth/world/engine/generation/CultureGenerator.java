@@ -1,6 +1,6 @@
 package loi.doth.world.engine.generation;
 
-import loi.doth.world.engine.generation.config.CultureGenConfig;
+import loi.doth.config.CultureGenConfig;
 import loi.doth.world.data.Culture;
 import loi.doth.world.data.Geography;
 import loi.doth.world.data.Phonology.*;

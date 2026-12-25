@@ -1,8 +1,9 @@
 package loi.doth.world.data;
 
-import loi.doth.world.engine.generation.ChunkFieldSampler;
+import loi.doth.config.CivilizationConfig;
+import loi.doth.config.GeographyGenConfig;
 import loi.doth.world.data.Phonology.BiomeStyle;
-import loi.doth.world.engine.generation.config.WorldSpaceConfig;
+import loi.doth.world.engine.generation.ChunkFieldSampler;
 
 import java.util.List;
 import java.util.Objects;
@@ -102,30 +103,42 @@ public class Settlement {
     ) {
         public static SettlementFieldParams defaults() {
             return new SettlementFieldParams(
-                    64,
-                    140.0,
-                    0.42,
-                    0.62,
-                    26.0,
-                    0.38,
-                    0.42,
-                    0.65,
-                    28.0,
+                    40,
                     72.0,
-                    0.32,
-                    0.82,
-                    64.0
+                    0.28,
+                    0.84,
+                    22.0,
+                    0.34,
+                    0.44,
+                    0.62,
+                    22.0,
+                    84.0,
+                    0.36,
+                    0.78,
+                    56.0
             );
         }
 
-        public static SettlementFieldParams fromConfig(WorldSpaceConfig cfg) {
+        public static SettlementFieldParams fromConfig(CivilizationConfig cfg) {
+            return fromConfig(null, cfg);
+        }
+
+        public static SettlementFieldParams fromConfig(GeographyGenConfig geoCfg, CivilizationConfig cfg) {
             Objects.requireNonNull(cfg, "cfg must not be null");
-            WorldSpaceConfig.SettlementSettings st = Objects.requireNonNull(
+            CivilizationConfig.SettlementSettings st = Objects.requireNonNull(
                     cfg.settlements, "cfg.settlements must not be null"
             );
-            WorldSpaceConfig.MigrationSettings mg = Objects.requireNonNull(
+            CivilizationConfig.MigrationSettings mg = Objects.requireNonNull(
                     cfg.migration, "cfg.migration must not be null"
             );
+            double resolvedResourceWeight = st.resourceWeight;
+            if (geoCfg != null && geoCfg.sampler != null && geoCfg.sampler.resourceVeinWeight != null) {
+                resolvedResourceWeight = Math.clamp(
+                        st.resourceWeight * 0.65 + geoCfg.sampler.resourceVeinWeight * 0.35,
+                        0.0,
+                        1.0
+                );
+            }
             return new SettlementFieldParams(
                     st.cellSizeChunks,
                     st.minSpacingChunks,
@@ -134,7 +147,7 @@ public class Settlement {
                     st.influenceScaleChunks,
                     st.minClaimThreshold,
                     st.initialInfluenceFactor,
-                    st.resourceWeight,
+                    resolvedResourceWeight,
                     mg.minOutpostDistance,
                     mg.maxOutpostDistance,
                     mg.ownTerritoryPenalty,

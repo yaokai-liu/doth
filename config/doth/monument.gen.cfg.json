@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
   "eras": 5,
-  "minDungeons": 1,
-  "maxDungeons": 3,
+  "minMonuments": 1,
+  "maxMonuments": 3,
   "ancientEraCutoff": 2,
   "ancientOwnerChance": 0.3,
-  "dungeonTypes": [
+  "monumentTypes": [
     "Ancient Tomb",
     "Forgotten Temple",
     "Ruined Fortress",

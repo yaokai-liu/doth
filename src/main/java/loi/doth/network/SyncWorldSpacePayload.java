@@ -58,7 +58,7 @@ public record SyncWorldSpacePayload(WorldSpaceSnapshot snapshot) implements Cust
 
     private static final StreamCodec<ByteBuf, SiteAnchor> ANCHOR_STREAM_CODEC = StreamCodec.of(
             (buf, a) -> {
-                ByteBufCodecs.STRING_UTF8.encode(buf, a.dungeonSiteId());
+                ByteBufCodecs.STRING_UTF8.encode(buf, a.monumentSiteId());
                 ByteBufCodecs.STRING_UTF8.encode(buf, a.kind());
                 ByteBufCodecs.DOUBLE.encode(buf, a.x());
                 ByteBufCodecs.DOUBLE.encode(buf, a.y());
@@ -99,7 +99,7 @@ public record SyncWorldSpacePayload(WorldSpaceSnapshot snapshot) implements Cust
                 ByteBufCodecs.DOUBLE.encode(buf, snap.worldExtent());
                 TERRITORY_FIELD_STREAM_CODEC.encode(buf, snap.territoryField());
                 writeList(buf, snap.settlements(), SETTLEMENT_STREAM_CODEC);
-                writeList(buf, snap.dungeonAnchors(), ANCHOR_STREAM_CODEC);
+                writeList(buf, snap.monumentAnchors(), ANCHOR_STREAM_CODEC);
                 writeList(buf, snap.borders(), BORDER_STREAM_CODEC);
             },
             buf -> new WorldSpaceSnapshot(

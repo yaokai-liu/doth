@@ -1,22 +1,31 @@
 package loi.doth.world.engine.generation;
 
+import loi.doth.config.EvolutionConfig;
 import loi.doth.world.data.Phonology.BiomeStyle;
-import loi.doth.world.engine.generation.config.EvolutionConfig;
+import loi.doth.world.data.Settlement.SettlementPoint;
 
 import java.util.ArrayList;
 import java.util.List;
 
 public final class ChunkFieldSampler {
 
+    public static final double MARITIME_SPAWN_KEEP_CHANCE = 0.16;
+    public static final double MIN_MARITIME_SPACING_MULTIPLIER = 2.2;
+
     /** 逻辑群系带（不包含任何颜色或 UI 文本，真机中按 Biome Tag 映射） */
     public enum BiomeBand {
         OCEAN(BiomeStyle.MARITIME, 0.0),
-        COAST(BiomeStyle.MARITIME, 0.72),
-        DESERT(BiomeStyle.DESERT, 0.36),
-        PLAINS(BiomeStyle.NEUTRAL, 0.88),
-        FOREST(BiomeStyle.NEUTRAL, 0.76),
-        MOUNTAINS(BiomeStyle.NEUTRAL, 0.44),
-        ICE_CAVES(BiomeStyle.ICE_CAVE, 0.32);
+        COAST(BiomeStyle.MARITIME, 0.78),
+        SWAMP(BiomeStyle.MARITIME, 0.46),
+        DESERT(BiomeStyle.DESERT, 0.52),
+        STEPPE(BiomeStyle.DESERT, 0.74),
+        PLAINS(BiomeStyle.NEUTRAL, 0.90),
+        FOREST(BiomeStyle.NEUTRAL, 0.80),
+        TAIGA(BiomeStyle.ICE_CAVE, 0.60),
+        TUNDRA(BiomeStyle.ICE_CAVE, 0.36),
+        MOUNTAINS(BiomeStyle.NEUTRAL, 0.58),
+        VOLCANIC(BiomeStyle.NEUTRAL, 0.42),
+        ICE_CAVES(BiomeStyle.ICE_CAVE, 0.48);
 
         private final BiomeStyle preferredStyle;
         private final double baseSuitability;
@@ -49,7 +58,7 @@ public final class ChunkFieldSampler {
         }
     }
 
-    /** 预设储量的资源点（可随科技/魔法等级提升解锁隐藏储量） */
+    /** 预设储量的资源点（按 geography.gen.cfg.json 的 ResourceCatalog 标记可配置品类 ID） */
     public record ResourceDeposit(
             String depositId,
             double chunkX,
@@ -59,8 +68,34 @@ public final class ChunkFieldSampler {
             double unlockTechLevel,
             double maxAnnualYield,
             double techYieldMultiplier,
-            String ownerPolityId
+            String ownerPolityId,
+            String resourceKind
     ) {
+        public ResourceDeposit(
+                String depositId,
+                double chunkX,
+                double chunkZ,
+                double baseReserve,
+                double hiddenReserve,
+                double unlockTechLevel,
+                double maxAnnualYield,
+                double techYieldMultiplier,
+                String ownerPolityId
+        ) {
+            this(
+                    depositId,
+                    chunkX,
+                    chunkZ,
+                    baseReserve,
+                    hiddenReserve,
+                    unlockTechLevel,
+                    maxAnnualYield,
+                    techYieldMultiplier,
+                    ownerPolityId,
+                    ResourceCatalog.defaults().fallbackId()
+            );
+        }
+
         public double availableSupply(double remainingReserve, double techLevel) {
             double effectiveReserve = Math.max(0.0, remainingReserve);
             if (effectiveReserve <= 0.0) {
@@ -75,10 +110,11 @@ public final class ChunkFieldSampler {
 
     /** 委托 TerrainSimulator：先跑前史地质模拟，此后每 era 慢速推进地质轮次 */
     public static BiomeSampler mockSampler(long geoSeed) {
+        loi.doth.world.data.Geography.TerrainParams tp = TerrainSimulator.activeParams();
         return mockSampler(
                 geoSeed,
-                TerrainSimulator.DEFAULT_PREHISTORY_TICKS,
-                TerrainSimulator.DEFAULT_GEO_TICKS_PER_ERA
+                tp.prehistoryTicks(),
+                tp.geoTicksPerEra()
         );
     }
 
@@ -105,16 +141,75 @@ public final class ChunkFieldSampler {
         };
     }
 
+    /** 返回聚落周边采样点已覆盖的资源品类 long 位掩码（最多支持 64 种配置品类） */
+    public static long sampleLocalResourceMask(
+            long geoSeed,
+            BiomeSampler sampler,
+            int chunkX,
+            int chunkZ,
+            int era,
+            ResourceCatalog catalog
+    ) {
+        long mask = 0L;
+        int radius = 12;
+        int[] offsets = {0, -radius, radius};
+        for (int oz : offsets) {
+            for (int ox : offsets) {
+                int sx = chunkX + ox;
+                int sz = chunkZ + oz;
+                BiomeBand b = sampler.sampleChunkAtEra(sx, sz, era);
+                int elev = sampler.sampleElevationMilliAtEra(sx, sz, era);
+                String kindId = TerrainSimulator.classifyResourceAt(geoSeed, b, sx, sz, elev, catalog);
+                mask |= catalog.bitOf(kindId);
+            }
+        }
+        return mask;
+    }
+
+    /** 判定海域与浅海边缘是否允许生成渔猎/海贸聚落 */
+    public static boolean allowMaritimeSite(
+            BiomeSampler sampler,
+            long seed,
+            int chunkX,
+            int chunkZ,
+            int era,
+            List<SettlementPoint> existing,
+            double baseMinSpacing
+    ) {
+        BiomeBand biome = sampler.sampleChunkAtEra(chunkX, chunkZ, era);
+        int elevMilli = sampler.sampleElevationMilliAtEra(chunkX, chunkZ, era);
+        boolean deepOcean = TerrainSimulator.isDeepOcean(biome, elevMilli);
+        boolean shallowWater = TerrainSimulator.isShallowWaterSite(biome, elevMilli);
+        if (!deepOcean && !shallowWater) {
+            return true;
+        }
+        if (deepOcean) {
+            return false;
+        }
+        if (unit01(SeedUtils.mix64(seed ^ 0x5A17L)) >= MARITIME_SPAWN_KEEP_CHANCE) {
+            return false;
+        }
+        double maritimeMinDist = baseMinSpacing * MIN_MARITIME_SPACING_MULTIPLIER;
+        for (SettlementPoint other : existing) {
+            if (other.biome() == BiomeBand.COAST || other.biome() == BiomeBand.OCEAN) {
+                if (Math.hypot(other.chunkX() - chunkX, other.chunkZ() - chunkZ) < maritimeMinDist) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     /** 文化或政权在目标群系上的扩张距离倍率（越小越容易吸附该群系） */
     public static double biomeCostMultiplier(BiomeStyle style, BiomeBand biome) {
         if (style == biome.preferredStyle() && style != BiomeStyle.NEUTRAL) {
-            return 0.58;
+            return 0.54;
         }
         if (biome == BiomeBand.OCEAN && style != BiomeStyle.MARITIME) {
-            return 2.35;
+            return 2.15;
         }
-        if (biome == BiomeBand.MOUNTAINS) {
-            return 1.38;
+        if (biome == BiomeBand.MOUNTAINS || biome == BiomeBand.VOLCANIC) {
+            return 1.28;
         }
         return 1.0;
     }
@@ -127,20 +222,24 @@ public final class ChunkFieldSampler {
 
     /** 采样指定区块的初始资源富集度 [0, 1] */
     public static double sampleResourceRichness(long worldSeed, BiomeBand biome, int chunkX, int chunkZ) {
-        double vein = fbm(worldSeed ^ 0x77A7L, chunkX * 0.065 + 3.1, chunkZ * 0.065 - 4.7) * 0.5 + 0.5;
+        double vein = fbm(worldSeed ^ 0x77A7L, chunkX * 0.085 + 3.1, chunkZ * 0.085 - 4.7) * 0.5 + 0.5;
         double biomeBonus = switch (biome) {
-            case MOUNTAINS -> 0.24;
-            case ICE_CAVES -> 0.22;
-            case COAST -> 0.16;
-            case FOREST -> 0.12;
-            case DESERT -> 0.10;
-            case PLAINS -> 0.06;
+            case VOLCANIC -> 0.30;
+            case MOUNTAINS -> 0.26;
+            case ICE_CAVES -> 0.24;
+            case COAST -> 0.18;
+            case SWAMP, TAIGA -> 0.16;
+            case FOREST, DESERT -> 0.14;
+            case TUNDRA -> 0.12;
+            case STEPPE -> 0.10;
+            case PLAINS -> 0.08;
             case OCEAN -> 0.0;
         };
-        return Math.clamp(vein * 0.78 + biomeBonus, 0.0, 1.0);
+        return Math.clamp(vein * 0.76 + biomeBonus, 0.0, 1.0);
     }
 
     /** 综合资源富集度与 Biome 基础宜居度的选址评分 [0, 1] */
+    /** 综合资源富集度、群系宜居度、真实高程与局部坡度的选址评分 [0, 1] */
     public static double evaluateSiteScore(
             long worldSeed,
             BiomeBand biome,
@@ -148,12 +247,38 @@ public final class ChunkFieldSampler {
             int chunkZ,
             double resourceWeight
     ) {
+        long geoSeed = SeedUtils.getGeoSeed(worldSeed);
+        int preTick = TerrainSimulator.activeParams().prehistoryTicks();
+        int h = TerrainSimulator.sampleElevationMilliAtTick(geoSeed, chunkX, chunkZ, preTick);
+        int hx = TerrainSimulator.sampleElevationMilliAtTick(geoSeed, chunkX + 2, chunkZ, preTick);
+        int hz = TerrainSimulator.sampleElevationMilliAtTick(geoSeed, chunkX, chunkZ + 2, preTick);
+        double slope = Math.hypot(hx - h, hz - h);
+
+        double elevFactor;
+        if (h < -100) {
+            elevFactor = 0.0;
+        } else if (h < -20) {
+            elevFactor = 0.72;
+        } else if (h <= 180) {
+            elevFactor = 1.0;
+        } else if (h <= 260) {
+            elevFactor = 1.0 - (h - 180) / 80.0 * 0.35;
+        } else {
+            elevFactor = Math.max(0.18, 0.65 - (h - 260) / 300.0 * 0.47);
+        }
+        double slopePenalty = Math.clamp(slope / 90.0, 0.0, 0.55);
+        double terrainSuitability = Math.clamp(
+                biome.baseSuitability() * (0.45 + 0.55 * elevFactor) * (1.0 - slopePenalty),
+                0.0,
+                1.0
+        );
+
         double resource = sampleResourceRichness(worldSeed, biome, chunkX, chunkZ);
         double w = Math.clamp(resourceWeight, 0.0, 1.0);
-        return resource * w + biome.baseSuitability() * (1.0 - w);
+        return resource * w + terrainSuitability * (1.0 - w);
     }
 
-    /** 按据点坐标、群系与 EvolutionConfig 预设周边资源点及储量 */
+    /** 按据点坐标、群系与 EvolutionConfig 预设周边资源点及储量（兼容旧签名） */
     public static List<ResourceDeposit> buildDepositsForSite(
             long worldSeed,
             String idPrefix,
@@ -164,13 +289,42 @@ public final class ChunkFieldSampler {
             String ownerPolityId,
             EvolutionConfig ecoCfg
     ) {
-        EvolutionConfig.DepositSettings d = ecoCfg.deposits;
-        long depSeed = SeedUtils.mix64(worldSeed ^ siteSeed ^ 0x243F6A8885A308D3L);
-        double richness = sampleResourceRichness(
+        return buildDepositsForSite(
                 worldSeed,
+                idPrefix,
+                siteSeed,
                 biome,
-                (int) Math.floor(chunkX),
-                (int) Math.floor(chunkZ)
+                chunkX,
+                chunkZ,
+                ownerPolityId,
+                ecoCfg,
+                ResourceCatalog.defaults()
+        );
+    }
+
+    /** 按据点坐标、群系、EvolutionConfig 与 ResourceCatalog 预设周边资源点及储量 */
+    public static List<ResourceDeposit> buildDepositsForSite(
+            long worldSeed,
+            String idPrefix,
+            long siteSeed,
+            BiomeBand biome,
+            double chunkX,
+            double chunkZ,
+            String ownerPolityId,
+            EvolutionConfig ecoCfg,
+            ResourceCatalog catalog
+    ) {
+        EvolutionConfig.DepositSettings d = ecoCfg.deposits;
+        long geoSeed = SeedUtils.getGeoSeed(worldSeed);
+        long depSeed = SeedUtils.mix64(worldSeed ^ siteSeed ^ 0x243F6A8885A308D3L);
+        int icx = (int) Math.floor(chunkX);
+        int icz = (int) Math.floor(chunkZ);
+        double richness = sampleResourceRichness(worldSeed, biome, icx, icz);
+        int elevMilli = TerrainSimulator.sampleElevationMilliAtTick(
+                geoSeed,
+                icx,
+                icz,
+                TerrainSimulator.activeParams().prehistoryTicks()
         );
         int span = Math.max(1, d.maxDepositsPerSite - d.minDepositsPerSite + 1);
         int count = d.minDepositsPerSite + (int) Math.floor(unit01(depSeed) * span);
@@ -188,6 +342,14 @@ public final class ChunkFieldSampler {
                     + i * d.unlockTechPerIndex
                     + unit01(SeedUtils.mix64(s ^ 11L)) * d.unlockTechJitter;
             double maxYield = d.maxYieldBase + richness * d.maxYieldRichnessScale;
+            String resourceKind = TerrainSimulator.classifyResourceAt(
+                    geoSeed,
+                    biome,
+                    (int) Math.floor(ox),
+                    (int) Math.floor(oz),
+                    elevMilli,
+                    catalog
+            );
             list.add(new ResourceDeposit(
                     idPrefix + "_R" + i,
                     ox,
@@ -197,7 +359,8 @@ public final class ChunkFieldSampler {
                     unlockTech,
                     maxYield,
                     d.techYieldMultiplier,
-                    ownerPolityId
+                    ownerPolityId,
+                    resourceKind
             ));
         }
         return list;

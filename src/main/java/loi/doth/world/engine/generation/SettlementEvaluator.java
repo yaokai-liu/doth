@@ -1,13 +1,19 @@
 package loi.doth.world.engine.generation;
 
+import loi.doth.world.data.Settlement;
+import loi.doth.world.data.Settlement.*;
 import loi.doth.world.engine.generation.ChunkFieldSampler.BiomeBand;
 import loi.doth.world.engine.generation.ChunkFieldSampler.BiomeSampler;
-import loi.doth.world.data.Settlement.*;
+import org.jspecify.annotations.NonNull;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 public final class SettlementEvaluator {
+
+    private static final double MARITIME_SPACING_MULTIPLIER = 2.2;
+    private static final RawCandidate EMPTY = new RawCandidate(0, 0, null, -1, 0);
 
     private record RawCandidate(
             double chunkX,
@@ -19,6 +25,28 @@ public final class SettlementEvaluator {
     }
 
     private SettlementEvaluator() {}
+
+    private static long cellKey(int cellX, int cellZ) {
+        return (((long) cellX) << 32) | (cellZ & 0xFFFFFFFFL);
+    }
+
+    private static RawCandidate cachedCandidate(
+            Map<Long, RawCandidate> memo,
+            long worldSeed,
+            BiomeSampler sampler,
+            int cellX,
+            int cellZ,
+            SettlementFieldParams params
+    ) {
+        long key = cellKey(cellX, cellZ);
+        RawCandidate cached = memo.get(key);
+        if (cached != null) {
+            return cached == EMPTY ? null : cached;
+        }
+        RawCandidate computed = candidateAtCell(worldSeed, sampler, cellX, cellZ, params);
+        memo.put(key, computed == null ? EMPTY : computed);
+        return computed;
+    }
 
     /** 查询任意区块窗口内经过邻格优先级抑制的母聚落点 */
     public static List<SettlementPoint> querySettlementsInChunkBox(
@@ -36,10 +64,11 @@ public final class SettlementEvaluator {
         int minCellZ = Math.floorDiv(minChunkZ, cellSize);
         int maxCellZ = Math.floorDiv(maxChunkZ, cellSize);
 
+        Map<Long, RawCandidate> memo = new java.util.HashMap<>();
         List<SettlementPoint> result = new ArrayList<>();
         for (int cz = minCellZ; cz <= maxCellZ; cz++) {
             for (int cx = minCellX; cx <= maxCellX; cx++) {
-                SettlementPoint point = resolveSettlementAtCell(worldSeed, sampler, cx, cz, params);
+                SettlementPoint point = resolveSettlementAtCell(memo, worldSeed, sampler, cx, cz, params);
                 if (point != null
                         && point.chunkX() >= minChunkX && point.chunkX() <= maxChunkX
                         && point.chunkZ() >= minChunkZ && point.chunkZ() <= maxChunkZ) {
@@ -48,6 +77,72 @@ public final class SettlementEvaluator {
             }
         }
         return result;
+    }
+
+    private static SettlementPoint resolveSettlementAtCell(
+            Map<Long, RawCandidate> memo,
+            long worldSeed,
+            BiomeSampler sampler,
+            int cellX,
+            int cellZ,
+            SettlementFieldParams params
+    ) {
+        RawCandidate self = cachedCandidate(memo, worldSeed, sampler, cellX, cellZ, params);
+        if (self == null) {
+            return null;
+        }
+
+        boolean selfMaritime = isMaritimeBiome(self.biome());
+        double maxCheckDist = selfMaritime
+                ? params.minSpacingChunks() * MARITIME_SPACING_MULTIPLIER
+                : params.minSpacingChunks();
+        int cellSize = Math.max(16, params.cellSizeChunks());
+        int span = (int) Math.ceil(maxCheckDist / cellSize);
+
+        for (int dz = -span; dz <= span; dz++) {
+            for (int dx = -span; dx <= span; dx++) {
+                if (dx == 0 && dz == 0) {
+                    continue;
+                }
+                RawCandidate other = cachedCandidate(memo, worldSeed, sampler, cellX + dx, cellZ + dz, params);
+                if (other == null) {
+                    continue;
+                }
+                double requiredSpacing = (selfMaritime && isMaritimeBiome(other.biome()))
+                        ? maxCheckDist
+                        : params.minSpacingChunks();
+                double d = Math.hypot(other.chunkX() - self.chunkX(), other.chunkZ() - self.chunkZ());
+                if (d < requiredSpacing && higherPriority(other, self)) {
+                    return null;
+                }
+            }
+        }
+
+        return getSettlementPoint(worldSeed, sampler, cellX, cellZ, self);
+    }
+
+    private static SettlementPoint getSettlementPoint(long worldSeed, BiomeSampler sampler, int cellX, int cellZ, RawCandidate self) {
+        long geoSeed = SeedUtils.getGeoSeed(worldSeed);
+        int preTick = TerrainSimulator.activeParams().prehistoryTicks();
+        int icx = (int) Math.floor(self.chunkX());
+        int icz = (int) Math.floor(self.chunkZ());
+        GeographyGenerator.MacroRegion region = GeographyGenerator.resolveMacroRegion(
+                geoSeed, sampler, icx, icz, preTick
+        );
+
+        String suffix = cellX + "_" + cellZ;
+        return new SettlementPoint(
+                "ST_" + suffix,
+                "polity_" + suffix,
+                region.rootCultureId(),
+                cellX,
+                cellZ,
+                self.chunkX(),
+                self.chunkZ(),
+                self.biome(),
+                self.biome().preferredStyle(),
+                self.seed()
+        );
     }
 
     /** 迁出候选选址评分：资源高权重 + 己方轻排斥 / 非己方重排斥 */
@@ -75,10 +170,12 @@ public final class SettlementEvaluator {
             int icx = (int) Math.floor(cx);
             int icz = (int) Math.floor(cz);
 
-            BiomeBand biome = sampler.sampleChunk(icx, icz);
-            if (biome == BiomeBand.OCEAN) {
+            if (!ChunkFieldSampler.allowMaritimeSite(
+                    sampler, s, icx, icz, 0, knownAnchors, params.minSpacingChunks()
+            )) {
                 continue;
             }
+            BiomeBand biome = sampler.sampleChunk(icx, icz);
 
             double baseScore = ChunkFieldSampler.evaluateSiteScore(
                     worldSeed, biome, icx, icz, params.resourceWeight()
@@ -162,8 +259,13 @@ public final class SettlementEvaluator {
             return null;
         }
 
+        boolean selfMaritime = isMaritimeBiome(self.biome());
+        double maxCheckDist = selfMaritime
+                ? params.minSpacingChunks() * MARITIME_SPACING_MULTIPLIER
+                : params.minSpacingChunks();
         int cellSize = Math.max(16, params.cellSizeChunks());
-        int span = (int) Math.ceil(params.minSpacingChunks() / cellSize);
+        int span = (int) Math.ceil(maxCheckDist / cellSize);
+
         for (int dz = -span; dz <= span; dz++) {
             for (int dx = -span; dx <= span; dx++) {
                 if (dx == 0 && dz == 0) {
@@ -173,26 +275,17 @@ public final class SettlementEvaluator {
                 if (other == null) {
                     continue;
                 }
+                double requiredSpacing = (selfMaritime && isMaritimeBiome(other.biome()))
+                        ? maxCheckDist
+                        : params.minSpacingChunks();
                 double d = Math.hypot(other.chunkX() - self.chunkX(), other.chunkZ() - self.chunkZ());
-                if (d < params.minSpacingChunks() && higherPriority(other, self)) {
+                if (d < requiredSpacing && higherPriority(other, self)) {
                     return null;
                 }
             }
         }
 
-        String suffix = cellX + "_" + cellZ;
-        return new SettlementPoint(
-                "ST_" + suffix,
-                "polity_" + suffix,
-                "culture_" + suffix,
-                cellX,
-                cellZ,
-                self.chunkX(),
-                self.chunkZ(),
-                self.biome(),
-                self.biome().preferredStyle(),
-                self.seed()
-        );
+        return getSettlementPoint(worldSeed, sampler, cellX, cellZ, self);
     }
 
     private static RawCandidate candidateAtCell(
@@ -219,8 +312,13 @@ public final class SettlementEvaluator {
         int icx = (int) Math.floor(cx);
         int icz = (int) Math.floor(cz);
 
+        if (!ChunkFieldSampler.allowMaritimeSite(
+                sampler, cellSeed, icx, icz, 0, List.of(), params.minSpacingChunks()
+        )) {
+            return null;
+        }
         BiomeBand biome = sampler.sampleChunk(icx, icz);
-        if (biome == BiomeBand.OCEAN || biome.baseSuitability() < params.minSuitability()) {
+        if (biome.baseSuitability() < params.minSuitability()) {
             return null;
         }
 
@@ -229,6 +327,10 @@ public final class SettlementEvaluator {
         );
         double priority = siteScore * 0.65 + ChunkFieldSampler.unit01(SeedUtils.mix64(cellSeed ^ 0x404L)) * 0.35;
         return new RawCandidate(cx, cz, biome, priority, cellSeed);
+    }
+
+    private static boolean isMaritimeBiome(BiomeBand biome) {
+        return biome == BiomeBand.COAST || biome == BiomeBand.OCEAN;
     }
 
     private static boolean higherPriority(RawCandidate a, RawCandidate b) {

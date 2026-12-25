@@ -1,4 +1,4 @@
-package loi.doth.world.engine.generation.config;
+package loi.doth.config;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonParseException;
@@ -14,14 +14,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-public final class HistoryConfigManager {
+public final class ConfigManager {
     private static final Gson GSON = new Gson();
     private static final Map<String, ConfigSpec<?>> SPECS = new LinkedHashMap<>();
 
     private static volatile Path configDirPath;
     private static volatile String sourceRepoConfigDirUrl;
 
-    private HistoryConfigManager() {
+    private ConfigManager() {
     }
 
     @SafeVarargs

@@ -1,6 +1,6 @@
-package loi.doth.world.engine.generation.config;
+package loi.doth.config;
 
-import loi.doth.world.engine.generation.config.HistoryConfigManager.ConfigSpec;
+import loi.doth.config.ConfigManager.ConfigSpec;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -9,7 +9,7 @@ import java.util.Map;
 public class EvolutionConfig {
     public static final String FILE_NAME = "evolution.cfg.json";
     public static final ConfigSpec<EvolutionConfig> SPEC =
-            HistoryConfigManager.register(FILE_NAME, EvolutionConfig.class, EvolutionConfig::validate);
+            ConfigManager.register(FILE_NAME, EvolutionConfig.class, EvolutionConfig::validate);
 
     public Integer schemaVersion;
     public LineageSettings lineage;
@@ -112,15 +112,15 @@ public class EvolutionConfig {
     }
 
     public static EvolutionConfig loadStrict() {
-        return HistoryConfigManager.loadStrict(SPEC);
+        return ConfigManager.loadStrict(SPEC);
     }
 
     private static void validate(EvolutionConfig cfg, Path path, String url) {
-        HistoryConfigManager.require(cfg.schemaVersion != null && cfg.schemaVersion == 1,
+        ConfigManager.require(cfg.schemaVersion != null && cfg.schemaVersion == 1,
                 FILE_NAME, path, "Expected schemaVersion = 1.", url);
 
         LineageSettings l = cfg.lineage;
-        HistoryConfigManager.require(l != null
+        ConfigManager.require(l != null
                         && l.driftPadChunks != null && l.driftPadChunks >= 0
                         && isUnit(l.eraZeroFoundChance)
                         && l.minDelayedStartEra != null && l.delayedStartSpan != null && l.delayedStartSpan >= 1
@@ -134,7 +134,7 @@ public class EvolutionConfig {
                 FILE_NAME, path, "Invalid lineage parameters.", url);
 
         TerritorySettings te = cfg.territory;
-        HistoryConfigManager.require(te != null
+        ConfigManager.require(te != null
                         && isPositive(te.minGrowthScale)
                         && isUnit(te.secondaryOutpostSynergy)
                         && isPositive(te.encirclementRadius)
@@ -144,7 +144,7 @@ public class EvolutionConfig {
                 FILE_NAME, path, "Invalid territory parameters.", url);
 
         PopulationSettings p = cfg.population;
-        HistoryConfigManager.require(p != null
+        ConfigManager.require(p != null
                         && isPositive(p.initialPopulation)
                         && isNonNegative(p.collapsePopulationThreshold)
                         && p.collapsePopulationThreshold < p.initialPopulation
@@ -156,23 +156,23 @@ public class EvolutionConfig {
                 FILE_NAME, path, "Invalid population parameters.", url);
 
         DepositSettings d = cfg.deposits;
-        HistoryConfigManager.require(d != null
+        ConfigManager.require(d != null
                         && d.minDepositsPerSite != null && d.maxDepositsPerSite != null
                         && d.minDepositsPerSite >= 1 && d.maxDepositsPerSite >= d.minDepositsPerSite
                         && isPositive(d.scatterRadiusChunks) && isPositive(d.maxYieldBase),
                 FILE_NAME, path, "Invalid deposits parameters.", url);
 
         TradeSettings tr = cfg.trade;
-        HistoryConfigManager.require(tr != null
+        ConfigManager.require(tr != null
                         && isUnit(tr.ownBaseRetentionRatio) && isUnit(tr.sharedPoolRatio)
                         && Math.abs((tr.ownBaseRetentionRatio + tr.sharedPoolRatio) - 1.0) <= 1e-6
                         && isUnit(tr.noTradeChance),
                 FILE_NAME, path, "Require ownBaseRetentionRatio + sharedPoolRatio == 1.0.", url);
 
         RoadSettings r = cfg.roads;
-        HistoryConfigManager.require(r != null,
+        ConfigManager.require(r != null,
                 FILE_NAME, path, "roads section is required.", url);
-        HistoryConfigManager.require(r.gridStepChunks != null && r.gridStepChunks >= 1
+        ConfigManager.require(r.gridStepChunks != null && r.gridStepChunks >= 1
                         && r.searchPadCells != null && r.searchPadCells >= 1
                         && r.maxSpanChunks != null && Double.isFinite(r.maxSpanChunks) && r.maxSpanChunks > 0.0
                         && r.corridorChunks != null && Double.isFinite(r.corridorChunks) && r.corridorChunks > 0.0
@@ -189,17 +189,17 @@ public class EvolutionConfig {
         for (Map.Entry<String, Double> entry : r.biomeStepCosts.entrySet()) {
             String key = entry.getKey();
             Double cost = entry.getValue();
-            HistoryConfigManager.require(key != null && !key.isBlank()
+            ConfigManager.require(key != null && !key.isBlank()
                             && cost != null && Double.isFinite(cost) && cost > 0.0,
                     FILE_NAME, path, "Invalid roads.biomeStepCosts entry.", url);
         }
-        HistoryConfigManager.require(
+        ConfigManager.require(
                 p.surplusPerMigrationAttempt != null
                         && Double.isFinite(p.surplusPerMigrationAttempt)
                         && p.surplusPerMigrationAttempt > 0.0,
                 FILE_NAME, path, "population.surplusPerMigrationAttempt must be > 0.", url
         );
-        HistoryConfigManager.require(
+        ConfigManager.require(
                 p.maxOutpostsPerLineage != null && p.maxOutpostsPerLineage >= 1,
                 FILE_NAME, path, "population.maxOutpostsPerLineage must be >= 1.", url
         );

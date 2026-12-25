@@ -1,32 +1,32 @@
 package loi.doth.world.engine.generation;
 
-import loi.doth.world.engine.generation.config.DungeonGenConfig;
-import loi.doth.world.data.Dungeon;
-import loi.doth.world.data.DungeonState;
+import loi.doth.config.MonumentGenConfig;
+import loi.doth.world.data.Monument;
+import loi.doth.world.data.MonumentState;
 import loi.doth.world.data.Polity;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 
-public class DungeonGenerator {
+public class MonumentGenerator {
 
-    public static List<Dungeon> generateDungeons(
+    public static List<Monument> generateMonuments(
             long seed,
             Polity polity,
-            DungeonGenConfig config
+            MonumentGenConfig config
     ) {
         Random rand = new Random(seed);
-        List<Dungeon> dungeons = new ArrayList<>();
+        List<Monument> monuments = new ArrayList<>();
 
-        int countSpan = config.maxDungeons - config.minDungeons + 1;
-        int count = config.minDungeons + rand.nextInt(countSpan);
+        int countSpan = config.maxMonuments - config.minMonuments + 1;
+        int count = config.minMonuments + rand.nextInt(countSpan);
 
         for (int i = 0; i < count; i++) {
             String siteId = "S-" + rand.nextInt(10000);
-            String nameKey = "dungeon_" + rand.nextInt(1000000);
+            String nameKey = "monument_" + rand.nextInt(1000000);
 
-            List<DungeonState> eraStates = new ArrayList<>();
+            List<MonumentState> eraStates = new ArrayList<>();
 
             for (int era = 0; era < config.eras; era++) {
                 String ownerPolityId = polity.getNameKey();
@@ -35,26 +35,26 @@ public class DungeonGenerator {
                     ownerPolityId = "Ancient-" + rand.nextInt(1000);
                 }
 
-                String dungeonType = config.dungeonTypes.get(rand.nextInt(config.dungeonTypes.size()));
-                String description = "A " + dungeonType + " from the era of " + ownerPolityId + " (Era " + era + ")";
+                String monumentType = config.monumentTypes.get(rand.nextInt(config.monumentTypes.size()));
+                String description = "A " + monumentType + " from the era of " + ownerPolityId + " (Era " + era + ")";
                 String difficulty = config.difficulties.get(rand.nextInt(config.difficulties.size()));
 
-                eraStates.add(new DungeonState(
+                eraStates.add(new MonumentState(
                         era,
                         ownerPolityId,
                         description,
-                        dungeonType,
+                        monumentType,
                         difficulty
                 ));
             }
 
-            dungeons.add(new Dungeon(
+            monuments.add(new Monument(
                     siteId,
                     nameKey,
                     eraStates
             ));
         }
 
-        return dungeons;
+        return monuments;
     }
 }

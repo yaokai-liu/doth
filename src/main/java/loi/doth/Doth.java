@@ -1,9 +1,8 @@
 package loi.doth;
 
+import loi.doth.config.*;
 import net.fabricmc.api.ModInitializer;
-
-import loi.doth.world.engine.generation.config.*;
-import loi.doth.world.engine.generation.config.HistoryConfigManager.ValidationResult;
+import loi.doth.config.ConfigManager.ValidationResult;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerLoginConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
@@ -34,27 +33,27 @@ public class Doth implements ModInitializer {
                 .flatMap(container -> container.getMetadata().getContact().get("sources"))
                 .orElseThrow(() -> new IllegalStateException("Missing 'contact.sources' in fabric.mod.json"));
 
-        HistoryConfigManager.configure(loader.getConfigDir(), sources);
+        ConfigManager.configure(loader.getConfigDir(), sources);
 
-        HistoryConfigManager.registerAll(
+        ConfigManager.registerAll(
                 GeographyGenConfig.SPEC,
                 CultureGenConfig.SPEC,
                 PolityGenConfig.SPEC,
                 FigureGenConfig.SPEC,
-                DungeonGenConfig.SPEC,
+                MonumentGenConfig.SPEC,
                 EvolutionConfig.SPEC,
-                WorldSpaceConfig.SPEC
+                CivilizationConfig.SPEC
         );
 
         ServerLoginConnectionEvents.QUERY_START.register((handler, server, sender, synchronizer) -> {
-            List<ValidationResult> failures = HistoryConfigManager.validateAllFailures();
+            List<ValidationResult> failures = ConfigManager.validateAllFailures();
             if (!failures.isEmpty()) {
                 handler.disconnect(buildDisconnectText(failures));
             }
         });
 
         ServerLifecycleEvents.SERVER_STARTING.register(server -> {
-            List<ValidationResult> failures = HistoryConfigManager.validateAllFailures();
+            List<ValidationResult> failures = ConfigManager.validateAllFailures();
             if (!failures.isEmpty()) {
                 for (ValidationResult failure : failures) {
                     LOGGER.error("Invalid history config:\n{}", failure.toPlainMessage());

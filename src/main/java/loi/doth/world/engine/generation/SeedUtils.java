@@ -5,7 +5,7 @@ public final class SeedUtils {
     private static final long POLITY_SALT  = 0xBF58476D1CE4E5B9L;
     private static final long CULTURE_SALT = 0x94D049BB133111EBL;
     private static final long FIGURE_SALT  = 0xD6E8FEB86659FD93L;
-    private static final long DUNGEON_SALT = 0xA0761D6478BD642FL;
+    private static final long MONUMENT_SALT = 0xA0761D6478BD642FL;
 
     private SeedUtils() {}
 
@@ -23,5 +23,5 @@ public final class SeedUtils {
     public static long getPolitySeed(long worldSeed)  { return mix64(worldSeed ^ POLITY_SALT); }
     public static long getCultureSeed(long worldSeed) { return mix64(worldSeed ^ CULTURE_SALT); }
     public static long getFigureSeed(long worldSeed)  { return mix64(worldSeed ^ FIGURE_SALT); }
-    public static long getDungeonSeed(long worldSeed) { return mix64(worldSeed ^ DUNGEON_SALT); }
+    public static long getMonumentSeed(long worldSeed) { return mix64(worldSeed ^ MONUMENT_SALT); }
 }

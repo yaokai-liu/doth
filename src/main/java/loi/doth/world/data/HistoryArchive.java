@@ -12,7 +12,7 @@ public class HistoryArchive {
     private final List<Polity> polities;
     private final List<Culture> cultures;
     private final List<Figure> figures;
-    private final List<Dungeon> dungeons;
+    private final List<Monument> monuments;
 
     public HistoryArchive(long worldSeed) {
         this.worldSeed = worldSeed;
@@ -21,7 +21,7 @@ public class HistoryArchive {
         this.polities = new ArrayList<>();
         this.cultures = new ArrayList<>();
         this.figures = new ArrayList<>();
-        this.dungeons = new ArrayList<>();
+        this.monuments = new ArrayList<>();
     }
 
     public long getWorldSeed() { return worldSeed; }
@@ -30,5 +30,5 @@ public class HistoryArchive {
     public List<Polity> getPolities() { return polities; }
     public List<Culture> getCultures() { return cultures; }
     public List<Figure> getFigures() { return figures; }
-    public List<Dungeon> getDungeons() { return dungeons; }
+    public List<Monument> getMonuments() { return monuments; }
 }

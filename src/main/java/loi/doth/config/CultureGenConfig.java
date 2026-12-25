@@ -1,7 +1,7 @@
-package loi.doth.world.engine.generation.config;
+package loi.doth.config;
 
 import loi.doth.world.data.Phonology.BiomeStyle;
-import loi.doth.world.engine.generation.config.HistoryConfigManager.ConfigSpec;
+import loi.doth.config.ConfigManager.ConfigSpec;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -10,7 +10,7 @@ import java.util.Map;
 public class CultureGenConfig {
     public static final String FILE_NAME = "culture.gen.cfg.json";
     public static final ConfigSpec<CultureGenConfig> SPEC =
-            HistoryConfigManager.register(FILE_NAME, CultureGenConfig.class, CultureGenConfig::validate);
+            ConfigManager.register(FILE_NAME, CultureGenConfig.class, CultureGenConfig::validate);
 
     public Integer schemaVersion;
     public String defaultPhonologyStyle;
@@ -28,7 +28,7 @@ public class CultureGenConfig {
     }
 
     public static CultureGenConfig loadStrict() {
-        return HistoryConfigManager.loadStrict(SPEC);
+        return ConfigManager.loadStrict(SPEC);
     }
 
     public BiomeStyle resolveBiomeStyle(String biomeType) {
@@ -47,56 +47,56 @@ public class CultureGenConfig {
     }
 
     private static void validate(CultureGenConfig cfg, Path path, String downloadUrl) {
-        HistoryConfigManager.require(
+        ConfigManager.require(
                 cfg.schemaVersion != null && cfg.schemaVersion == 1,
                 FILE_NAME, path, "Expected schemaVersion = 1.", downloadUrl
         );
-        HistoryConfigManager.require(
+        ConfigManager.require(
                 isValidBiomeStyle(cfg.defaultPhonologyStyle),
                 FILE_NAME, path, "Invalid defaultPhonologyStyle: " + cfg.defaultPhonologyStyle, downloadUrl
         );
-        HistoryConfigManager.require(
+        ConfigManager.require(
                 cfg.biomePhonologyStyles != null,
                 FILE_NAME, path, "biomePhonologyStyles map is required.", downloadUrl
         );
         for (Map.Entry<String, String> entry : cfg.biomePhonologyStyles.entrySet()) {
-            HistoryConfigManager.require(
+            ConfigManager.require(
                     entry.getKey() != null && !entry.getKey().isBlank() && isValidBiomeStyle(entry.getValue()),
                     FILE_NAME, path,
                     "Invalid biomePhonologyStyles entry: " + entry.getKey() + " -> " + entry.getValue(),
                     downloadUrl
             );
         }
-        HistoryConfigManager.require(
+        ConfigManager.require(
                 cfg.biomeKeywordRules != null,
                 FILE_NAME, path, "biomeKeywordRules list is required.", downloadUrl
         );
         for (int i = 0; i < cfg.biomeKeywordRules.size(); i++) {
             KeywordStyleRule rule = cfg.biomeKeywordRules.get(i);
-            HistoryConfigManager.require(
+            ConfigManager.require(
                     rule != null && rule.keyword != null && !rule.keyword.isBlank() && isValidBiomeStyle(rule.style),
                     FILE_NAME, path,
                     "Invalid biomeKeywordRules[" + i + "] entry.",
                     downloadUrl
             );
         }
-        HistoryConfigManager.require(
+        ConfigManager.require(
                 cfg.countryNameSyllables != null && cfg.countryNameSyllables > 0,
                 FILE_NAME, path, "countryNameSyllables must be > 0.", downloadUrl
         );
-        HistoryConfigManager.require(
+        ConfigManager.require(
                 cfg.minRootSyllables != null && cfg.maxRootSyllables != null
                         && cfg.minRootSyllables > 0 && cfg.maxRootSyllables >= cfg.minRootSyllables,
                 FILE_NAME, path, "Require 0 < minRootSyllables <= maxRootSyllables.", downloadUrl
         );
-        HistoryConfigManager.require(
+        ConfigManager.require(
                 cfg.architectureStyles != null && !cfg.architectureStyles.isEmpty()
-                        && !HistoryConfigManager.hasBlank(cfg.architectureStyles),
+                        && !ConfigManager.hasBlank(cfg.architectureStyles),
                 FILE_NAME, path, "architectureStyles must be a non-empty list of strings.", downloadUrl
         );
-        HistoryConfigManager.require(
+        ConfigManager.require(
                 cfg.defaultDeities != null && !cfg.defaultDeities.isEmpty()
-                        && !HistoryConfigManager.hasBlank(cfg.defaultDeities),
+                        && !ConfigManager.hasBlank(cfg.defaultDeities),
                 FILE_NAME, path, "defaultDeities must be a non-empty list of strings.", downloadUrl
         );
     }

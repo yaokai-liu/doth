@@ -1,17 +1,18 @@
 package loi.doth.world.simulate;
 
 import loi.doth.world.data.Culture;
+import loi.doth.world.data.Evolution.*;
+import loi.doth.world.data.Phonology.CulturePhonology;
+import loi.doth.world.data.Phonology.GeneratedWord;
+import loi.doth.world.data.Road.*;
+import loi.doth.world.data.Settlement.*;
+import loi.doth.world.data.WorldSpaceSnapshot.WorldGenerationResult;
 import loi.doth.world.engine.generation.ChunkFieldSampler.BiomeBand;
 import loi.doth.world.engine.generation.PhonologyGenerator;
+import loi.doth.world.engine.generation.SeedUtils;
 import loi.doth.world.engine.generation.WorldEvolutionEngine;
 import loi.doth.world.engine.generation.WorldGenerator;
 import loi.doth.world.engine.generation.WorldGenerator.InitialWindowContext;
-import loi.doth.world.data.WorldSpaceSnapshot.WorldGenerationResult;
-import loi.doth.world.engine.generation.SeedUtils;
-import loi.doth.world.data.Settlement.*;
-import loi.doth.world.data.Evolution.*;
-import loi.doth.world.data.Phonology.*;
-import loi.doth.world.data.Road.*;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -22,10 +23,16 @@ import java.util.stream.IntStream;
 
 public final class ChunkFieldRenderer {
 
+    private static final String DEFAULT_COLOR = "#58a6ff";
+
     private static final String[] PALETTE = {
             "#58a6ff", "#f0883e", "#3fb950", "#bc8cff", "#ff7b72", "#39c5cf",
             "#e3b341", "#a5d6ff", "#ffa657", "#7ee787", "#d2a8ff", "#ff9bce"
     };
+
+    /** 由渲染层产出的政体/文化展示信息 */
+    public record NamingDisplay(String name, String ipa, String color) {
+    }
 
     private record BiomeVisual(String label, String color) {}
 
@@ -40,16 +47,85 @@ public final class ChunkFieldRenderer {
     static {
         BIOME_VISUALS.put(BiomeBand.OCEAN, new BiomeVisual("海洋", "#1f4e78"));
         BIOME_VISUALS.put(BiomeBand.COAST, new BiomeVisual("海岸", "#3c7a89"));
+        BIOME_VISUALS.put(BiomeBand.SWAMP, new BiomeVisual("沼泽", "#4a6b53"));
         BIOME_VISUALS.put(BiomeBand.DESERT, new BiomeVisual("沙漠", "#c29b48"));
+        BIOME_VISUALS.put(BiomeBand.STEPPE, new BiomeVisual("草原", "#98a256"));
         BIOME_VISUALS.put(BiomeBand.PLAINS, new BiomeVisual("平原", "#5b8c51"));
         BIOME_VISUALS.put(BiomeBand.FOREST, new BiomeVisual("森林", "#33663e"));
+        BIOME_VISUALS.put(BiomeBand.TAIGA, new BiomeVisual("针叶林", "#2d5246"));
+        BIOME_VISUALS.put(BiomeBand.TUNDRA, new BiomeVisual("苔原", "#7d8c82"));
         BIOME_VISUALS.put(BiomeBand.MOUNTAINS, new BiomeVisual("山地", "#7c838c"));
+        BIOME_VISUALS.put(BiomeBand.VOLCANIC, new BiomeVisual("火山", "#6e4742"));
         BIOME_VISUALS.put(BiomeBand.ICE_CAVES, new BiomeVisual("冰洞", "#72b5d8"));
     }
 
     private ChunkFieldRenderer() {}
 
-    /** 渲染无限世界指定区块视口为 Visualizer JSON 负载 */
+    public static NamingDisplay resolveCultureDisplay(Culture culture) {
+        String key = culture.name() == null ? "" : culture.name();
+        return resolveCultureDisplay(key, culture);
+    }
+
+    public static NamingDisplay resolveCultureDisplay(String cultureKey, Culture culture) {
+        String key = cultureKey == null ? "" : cultureKey;
+        long stableSeed = SeedUtils.mix64(
+                key.hashCode() * 0xD1B54A32D192ED03L ^ 0x94D049BB133111EBL
+        );
+        GeneratedWord word = PhonologyGenerator.generateWord(
+                culture.phonology(), stableSeed ^ 0x2222L, 2
+        );
+        String color = (culture.colorPalette() != null && !culture.colorPalette().isBlank())
+                ? culture.colorPalette()
+                : PALETTE[stablePaletteIndex(key, PALETTE.length)];
+        return new NamingDisplay(culture.name(), word.ipa(), color);
+    }
+
+    private static void buildNamingDisplays(
+            EvolutionBundle evolution,
+            Map<String, NamingDisplay> cultureDisplays,
+            Map<String, NamingDisplay> polityDisplays
+    ) {
+        Map<String, EvolvedCulture> evolvedCultures = evolution.culturesById();
+
+        for (SettlementLifecycle life : evolution.lifecycles()) {
+            SettlementPoint sp = life.point();
+
+            cultureDisplays.computeIfAbsent(sp.cultureId(), key -> {
+                EvolvedCulture evolved = evolvedCultures.get(key);
+                if (evolved != null) {
+                    return resolveCultureDisplay(key, evolved.culture());
+                }
+                long stableSeed = SeedUtils.mix64(
+                        key.hashCode() * 0xD1B54A32D192ED03L ^ 0x94D049BB133111EBL
+                );
+                String fallbackColor = PALETTE[stablePaletteIndex(key, PALETTE.length)];
+                CulturePhonology phonology = PhonologyGenerator.createPhonology(stableSeed, sp.style());
+                GeneratedWord word = PhonologyGenerator.generateWord(phonology, stableSeed ^ 0x2222L, 2);
+                return new NamingDisplay(word.latin(), word.ipa(), fallbackColor);
+            });
+
+            polityDisplays.computeIfAbsent(sp.polityId(), key -> {
+                long stableSeed = SeedUtils.mix64(
+                        key.hashCode() * 0x9E3779B97F4A7C15L ^ 0xBF58476D1CE4E5B9L
+                );
+                CulturePhonology phonology = PhonologyGenerator.createPhonology(stableSeed, sp.style());
+                GeneratedWord word = PhonologyGenerator.generateWord(phonology, stableSeed ^ 0x1111L, 2);
+                String color = PALETTE[stablePaletteIndex(key, PALETTE.length)];
+                return new NamingDisplay(word.latin(), word.ipa(), color);
+            });
+        }
+    }
+
+    private static int stablePaletteIndex(String id, int paletteSize) {
+        int h = id == null ? 0 : id.hashCode();
+        h ^= (h >>> 16);
+        h *= 0x7feb352d;
+        h ^= (h >>> 15);
+        h *= 0x846ca68b;
+        h ^= (h >>> 16);
+        return Math.floorMod(h, paletteSize);
+    }
+
     public static String renderChunkWindowJson(
             WorldGenerationResult world,
             int ox,
@@ -59,6 +135,18 @@ public final class ChunkFieldRenderer {
             int era
     ) {
         long worldSeed = world.archive().getWorldSeed();
+        return renderChunkWindowJson(worldSeed, ox, oz, size, step, era);
+    }
+
+    /** 渲染无限世界指定区块视口为 Visualizer JSON 负载 */
+    public static String renderChunkWindowJson(
+            long worldSeed,
+            int ox,
+            int oz,
+            int size,
+            int step,
+            int era
+    ) {
         int spanChunks = size * step;
 
         InitialWindowContext ctx = WorldGenerator.generateInitialWindow(
@@ -66,15 +154,11 @@ public final class ChunkFieldRenderer {
         );
         int clampedEra = Math.clamp(era, 0, ctx.eraCount() - 1);
 
-        EvolutionBundle bundle = WorldEvolutionEngine.evolveFromInitialSpace(
-                ctx.worldSeed(),
-                ctx.sampler(),
-                ctx.initialSpace(),
-                ctx.eraCount(),
-                ctx.settlementParams()
-        );
+        EvolutionBundle bundle = ctx.evolution();
         List<SettlementLifecycle> nearby = bundle.lifecycles();
-        Map<String, EvolvedCulture> evolvedCultures = bundle.culturesById();
+        Map<String, NamingDisplay> generatedCultures = new LinkedHashMap<>();
+        Map<String, NamingDisplay> generatedPolities = new LinkedHashMap<>();
+        buildNamingDisplays(bundle, generatedCultures, generatedPolities);
 
         Map<String, DisplayEntry> polityDisplayCache = new LinkedHashMap<>();
         Map<String, DisplayEntry> cultureDisplayCache = new LinkedHashMap<>();
@@ -113,11 +197,13 @@ public final class ChunkFieldRenderer {
             biomeIdx[i] = state.biome().ordinal();
 
             if (state.culturalPresence() != null) {
-                DisplayEntry display = resolveCultureDisplay(
-                        state.culturalPresence(), evolvedCultures, cultureDisplayCache
+                SettlementLifecycle life = state.culturalPresence();
+                String cultureId = life.point().cultureId();
+                DisplayEntry display = resolveDisplay(
+                        cultureId, life, generatedCultures, cultureDisplayCache
                 );
                 cultureIdx[i] = registerEntry(
-                        state.culturalPresence().point().cultureId(),
+                        cultureId,
                         display,
                         cultureIdxMap,
                         localCultures
@@ -127,9 +213,13 @@ public final class ChunkFieldRenderer {
             }
 
             if (state.activePolity() != null) {
-                DisplayEntry display = resolvePolityDisplay(state.activePolity(), polityDisplayCache);
+                SettlementLifecycle life = state.activePolity();
+                String polityId = life.point().polityId();
+                DisplayEntry display = resolveDisplay(
+                        polityId, life, generatedPolities, polityDisplayCache
+                );
                 polityIdx[i] = registerEntry(
-                        state.activePolity().point().polityId(),
+                        polityId,
                         display,
                         polityIdxMap,
                         localPolities
@@ -153,7 +243,7 @@ public final class ChunkFieldRenderer {
                 if (biome == BiomeBand.OCEAN) {
                     continue;
                 }
-                if ((SeedUtils.derive(ctx.dungeonSeed(), cx, cz) & 0xFFL) > 48) {
+                if ((SeedUtils.derive(ctx.monumentSeed(), cx, cz) & 0xFFL) > 48) {
                     continue;
                 }
                 int pid = polityIdx[i];
@@ -173,10 +263,15 @@ public final class ChunkFieldRenderer {
 
         List<DisplayEntry> insideTile = new ArrayList<>();
         for (SettlementLifecycle life : nearby) {
+            if (life.foundedEra() > clampedEra) {
+                continue;
+            }
             SettlementPoint sp = life.point();
             if (sp.chunkX() >= ox && sp.chunkX() < ox + spanChunks
                     && sp.chunkZ() >= oz && sp.chunkZ() < oz + spanChunks) {
-                insideTile.add(resolvePolityDisplay(life, polityDisplayCache));
+                insideTile.add(resolveDisplay(
+                        sp.polityId(), life, generatedPolities, polityDisplayCache
+                ));
             }
         }
 
@@ -186,7 +281,9 @@ public final class ChunkFieldRenderer {
 
         int viewMaxX = ox + spanChunks;
         int viewMaxZ = oz + spanChunks;
-        List<RoadSegment> activeRoads = bundle.roadsAt(clampedEra).stream()
+        List<RoadSegment> activeRoads = WorldEvolutionEngine.sampleRoadsAtEra(
+                        worldSeed, ctx.sampler(), nearby, clampedEra
+                ).stream()
                 .filter(r -> r.waypoints().size() >= 2)
                 .filter(r -> {
                     double rMinX = Double.POSITIVE_INFINITY;
@@ -302,53 +399,18 @@ public final class ChunkFieldRenderer {
         return sb.toString();
     }
 
-    private static int stablePaletteIndex(String id, int paletteSize) {
-        int h = id == null ? 0 : id.hashCode();
-        h ^= (h >>> 16);
-        h *= 0x7feb352d;
-        h ^= (h >>> 15);
-        h *= 0x846ca68b;
-        h ^= (h >>> 16);
-        return Math.floorMod(h, paletteSize);
-    }
-
-    private static DisplayEntry resolvePolityDisplay(
+    private static DisplayEntry resolveDisplay(
+            String id,
             SettlementLifecycle life,
+            Map<String, NamingDisplay> generated,
             Map<String, DisplayEntry> cache
     ) {
-        SettlementPoint sp = life.point();
-        String key = sp.polityId();
-        return cache.computeIfAbsent(key, k -> {
-            long stableSeed = SeedUtils.mix64(k.hashCode() * 0x9E3779B97F4A7C15L ^ 0xBF58476D1CE4E5B9L);
-            CulturePhonology phonology = PhonologyGenerator.createPhonology(stableSeed, sp.style());
-            GeneratedWord word = PhonologyGenerator.generateWord(phonology, stableSeed ^ 0x1111L, 2);
-            String color = PALETTE[stablePaletteIndex(k, PALETTE.length)];
-            return new DisplayEntry(life, word.latin(), word.ipa(), color);
-        });
-    }
-
-    private static DisplayEntry resolveCultureDisplay(
-            SettlementLifecycle life,
-            Map<String, EvolvedCulture> evolvedCultures,
-            Map<String, DisplayEntry> cache
-    ) {
-        SettlementPoint sp = life.point();
-        String key = sp.cultureId();
-        return cache.computeIfAbsent(key, k -> {
-            long stableSeed = SeedUtils.mix64(k.hashCode() * 0xD1B54A32D192ED03L ^ 0x94D049BB133111EBL);
-            String fallbackColor = PALETTE[stablePaletteIndex(k, PALETTE.length)];
-            EvolvedCulture evolved = evolvedCultures.get(k);
-            if (evolved != null) {
-                Culture culture = evolved.culture();
-                GeneratedWord word = PhonologyGenerator.generateWord(culture.phonology(), stableSeed ^ 0x2222L, 2);
-                String color = (culture.colorPalette() != null && !culture.colorPalette().isBlank())
-                        ? culture.colorPalette()
-                        : fallbackColor;
-                return new DisplayEntry(life, culture.name(), word.ipa(), color);
+        return cache.computeIfAbsent(id, k -> {
+            NamingDisplay d = generated.get(k);
+            if (d == null) {
+                return new DisplayEntry(life, k, "", DEFAULT_COLOR);
             }
-            CulturePhonology phonology = PhonologyGenerator.createPhonology(stableSeed, sp.style());
-            GeneratedWord word = PhonologyGenerator.generateWord(phonology, stableSeed ^ 0x2222L, 2);
-            return new DisplayEntry(life, word.latin(), word.ipa(), fallbackColor);
+            return new DisplayEntry(life, d.name(), d.ipa(), d.color());
         });
     }
 
@@ -375,11 +437,24 @@ public final class ChunkFieldRenderer {
 
     private static String q(String s) {
         if (s == null) return "\"\"";
-        StringBuilder out = new StringBuilder("\"");
+        StringBuilder out = new StringBuilder(s.length() + 2);
+        out.append('"');
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
-            if (c == '"' || c == '\\') out.append('\\').append(c);
-            else out.append(c);
+            switch (c) {
+                case '"' -> out.append("\\\"");
+                case '\\' -> out.append("\\\\");
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\t' -> out.append("\\t");
+                default -> {
+                    if (c < 0x20) {
+                        out.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        out.append(c);
+                    }
+                }
+            }
         }
         return out.append('"').toString();
     }

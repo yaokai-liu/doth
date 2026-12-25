@@ -1,33 +1,202 @@
 {
   "schemaVersion": 1,
-  "regionCount": 10,
-  "minResources": 1,
-  "maxResources": 4,
-  "minFeatures": 1,
-  "maxFeatures": 1,
+  "regionCount": 28,
+  "minResources": 2,
+  "maxResources": 5,
+  "minFeatures": 2,
+  "maxFeatures": 3,
   "defaultResources": [
-    "Iron", "Coal", "Copper", "Gold", "Timber",
-    "Stone", "Water", "Salt", "Sulfur", "Mana-Crystals"
+    "Iron", "Coal", "Copper", "Gold", "Silver", "Tin",
+    "Timber", "Hardwood", "Stone", "Marble", "Obsidian",
+    "Water", "Salt", "Sulfur", "Clay", "Amber", "Mana-Crystals"
   ],
   "defaultFeatures": [
-    "Coastline", "River Valley", "Mountain Pass", "Basin",
-    "Plateau", "Cavern System", "Hot Springs", "Dense Canopy"
+    "Coastline", "Fjord", "Delta", "Archipelago", "Atoll",
+    "River Valley", "Gorge", "Alluvial Floodplain", "Karst Terrace",
+    "Mountain Pass", "Alpine Ridge", "Volcanic Caldera", "Basin",
+    "Plateau", "Badlands", "Dune Sea", "Salt Flat", "Oasis",
+    "Cavern System", "Glacier", "Hot Springs", "Geyser Field",
+    "Dense Canopy", "Mire", "Sunken Ruins"
   ],
+  "terrain": {
+    "regionChunks": 512,
+    "cellChunks": 2,
+    "padCells": 24,
+    "prehistoryTicks": 240,
+    "geoTicksPerEra": 4,
+    "checkpointInterval": 20,
+    "shallowWaterElevMilli": -15,
+    "deepOceanElevMilli": -95,
+    "elevFrequency": 0.0028,
+    "plateFrequency": 0.0019,
+    "tempFrequency": 0.0025,
+    "moistureFrequency": 0.0031,
+    "warpFrequency": 0.0026,
+    "warpAmplitudeChunks": 64.0,
+    "tectonicScale": 0.042,
+    "fbmOctaves": 6,
+    "fbmBaseAmp": 0.56,
+    "fbmLacunarity": 2.08,
+    "fbmGain": 0.51
+  },
+  "sampler": {
+    "biomeSuitability": {
+      "OCEAN": 0.0,
+      "COAST": 0.78,
+      "SWAMP": 0.46,
+      "DESERT": 0.52,
+      "STEPPE": 0.74,
+      "PLAINS": 0.90,
+      "FOREST": 0.80,
+      "TAIGA": 0.60,
+      "TUNDRA": 0.36,
+      "MOUNTAINS": 0.58,
+      "VOLCANIC": 0.42,
+      "ICE_CAVES": 0.48
+    },
+    "continentalFreq": 0.075,
+    "tempFreq": 0.068,
+    "tempOffsetX": 19.3,
+    "tempOffsetZ": -7.1,
+    "frostFreq": 0.12,
+    "frostOffsetX": -5.4,
+    "frostOffsetZ": 12.8,
+    "oceanThreshold": -0.10,
+    "coastThreshold": -0.02,
+    "iceTempThreshold": -0.16,
+    "iceFrostThreshold": 0.04,
+    "desertTempThreshold": 0.18,
+    "mountainContinentalThreshold": 0.26,
+    "forestFrostThreshold": 0.12,
+    "fbmOctaves": 4,
+    "fbmInitialAmp": 0.58,
+    "fbmLacunarity": 2.06,
+    "fbmGain": 0.50,
+    "preferredStyleCost": 0.54,
+    "nonMaritimeOceanCost": 2.15,
+    "mountainCost": 1.28,
+    "defaultBiomeCost": 1.0,
+    "warpFreq": 0.10,
+    "warpAmplitude": 7.5,
+    "resourceVeinFreq": 0.085,
+    "resourceVeinOffsetX": 3.1,
+    "resourceVeinOffsetZ": -4.7,
+    "resourceVeinWeight": 0.76,
+    "biomeResourceBonus": {
+      "OCEAN": 0.0,
+      "COAST": 0.18,
+      "SWAMP": 0.16,
+      "DESERT": 0.14,
+      "STEPPE": 0.10,
+      "PLAINS": 0.08,
+      "FOREST": 0.14,
+      "TAIGA": 0.16,
+      "TUNDRA": 0.12,
+      "MOUNTAINS": 0.26,
+      "VOLCANIC": 0.30,
+      "ICE_CAVES": 0.24
+    }
+  },
   "biomes": [
     { "id": "Tundra", "weight": 10 },
+    { "id": "Glacier", "weight": 7 },
+    { "id": "Ice-Caves", "weight": 7 },
     { "id": "Taiga", "weight": 10 },
+    { "id": "Boreal-Highlands", "weight": 8 },
     { "id": "Forest", "weight": 12 },
+    { "id": "Temperate-Rainforest", "weight": 8 },
     { "id": "Plains", "weight": 12 },
+    { "id": "Steppe", "weight": 10 },
+    { "id": "Savanna", "weight": 9 },
     { "id": "Desert", "weight": 10 },
+    { "id": "Red-Dunes", "weight": 7 },
+    { "id": "Salt-Flats", "weight": 6 },
     { "id": "Swamp", "weight": 8 },
+    { "id": "Mangrove-Delta", "weight": 8 },
     { "id": "Ocean", "weight": 8 },
+    { "id": "Coral-Archipelago", "weight": 8 },
+    { "id": "Fjord-Coast", "weight": 8 },
     { "id": "Mountains", "weight": 10 },
+    { "id": "Volcanic-Caldera", "weight": 6 },
+    { "id": "Karst-Peaks", "weight": 7 },
     {
       "id": "Aether-Spire",
       "weight": 6,
       "replaceDefaults": true,
       "resources": ["Mana-Crystals", "Star-Iron", "Aether-Dew"],
       "features": ["Floating Archipelago", "Sky-Rift", "Crystal Bridge"]
+    }
+  ],
+  "resourceKinds": [
+    {
+      "id": "GRAIN",
+      "biomeWeights": {
+        "PLAINS": 0.85,
+        "STEPPE": 0.55,
+        "FOREST": 0.18,
+        "COAST": 0.14
+      },
+      "minElevMilli": -20,
+      "maxElevMilli": 1200
+    },
+    {
+      "id": "TIMBER",
+      "biomeWeights": {
+        "FOREST": 0.82,
+        "TAIGA": 0.72,
+        "SWAMP": 0.34,
+        "COAST": 0.20,
+        "MOUNTAINS": 0.12
+      },
+      "minElevMilli": -20,
+      "maxElevMilli": 1200
+    },
+    {
+      "id": "ORE",
+      "biomeWeights": {
+        "MOUNTAINS": 0.78,
+        "VOLCANIC": 0.84,
+        "TAIGA": 0.24,
+        "TUNDRA": 0.22,
+        "PLAINS": 0.15,
+        "DESERT": 0.26,
+        "ICE_CAVES": 0.28
+      },
+      "minElevMilli": -1000,
+      "maxElevMilli": 1200
+    },
+    {
+      "id": "SALT",
+      "biomeWeights": {
+        "COAST": 0.80,
+        "OCEAN": 0.80,
+        "SWAMP": 0.30,
+        "DESERT": 0.24
+      },
+      "minElevMilli": -1000,
+      "maxElevMilli": 1200
+    },
+    {
+      "id": "SPICE",
+      "biomeWeights": {
+        "DESERT": 0.74,
+        "STEPPE": 0.22,
+        "SWAMP": 0.26,
+        "COAST": 0.18
+      },
+      "minElevMilli": -1000,
+      "maxElevMilli": 1200
+    },
+    {
+      "id": "CRYSTAL",
+      "biomeWeights": {
+        "ICE_CAVES": 0.72,
+        "VOLCANIC": 0.48,
+        "TUNDRA": 0.26,
+        "MOUNTAINS": 0.22
+      },
+      "minElevMilli": -1000,
+      "maxElevMilli": 1200
     }
   ]
 }

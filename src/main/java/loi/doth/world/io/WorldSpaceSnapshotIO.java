@@ -54,7 +54,7 @@ public final class WorldSpaceSnapshotIO {
 
     public static final Codec<SiteAnchor> SITE_ANCHOR_CODEC = RecordCodecBuilder.create(instance ->
             instance.group(
-                    Codec.STRING.fieldOf("dungeonSiteId").forGetter(SiteAnchor::dungeonSiteId),
+                    Codec.STRING.fieldOf("monumentSiteId").forGetter(SiteAnchor::monumentSiteId),
                     Codec.STRING.fieldOf("kind").forGetter(SiteAnchor::kind),
                     Codec.DOUBLE.fieldOf("x").forGetter(SiteAnchor::x),
                     Codec.DOUBLE.fieldOf("y").forGetter(SiteAnchor::y),
@@ -79,7 +79,7 @@ public final class WorldSpaceSnapshotIO {
                     Codec.DOUBLE.fieldOf("worldExtent").forGetter(WorldSpaceSnapshot::worldExtent),
                     TERRITORY_FIELD_CODEC.fieldOf("territoryField").forGetter(WorldSpaceSnapshot::territoryField),
                     SETTLEMENT_CODEC.listOf().fieldOf("settlements").forGetter(WorldSpaceSnapshot::settlements),
-                    SITE_ANCHOR_CODEC.listOf().fieldOf("dungeonAnchors").forGetter(WorldSpaceSnapshot::dungeonAnchors),
+                    SITE_ANCHOR_CODEC.listOf().fieldOf("monumentAnchors").forGetter(WorldSpaceSnapshot::monumentAnchors),
                     BORDER_SEGMENT_CODEC.listOf().fieldOf("borders").forGetter(WorldSpaceSnapshot::borders)
             ).apply(instance, WorldSpaceSnapshot::new)
     );
@@ -89,7 +89,7 @@ public final class WorldSpaceSnapshotIO {
         Double worldExtent;
         TerritoryField territoryField;
         List<Settlement> settlements;
-        List<SiteAnchor> dungeonAnchors;
+        List<SiteAnchor> monumentAnchors;
         List<BorderSegment> borders;
     }
 
@@ -100,7 +100,7 @@ public final class WorldSpaceSnapshotIO {
         envelope.worldExtent = snapshot.worldExtent();
         envelope.territoryField = snapshot.territoryField();
         envelope.settlements = snapshot.settlements();
-        envelope.dungeonAnchors = snapshot.dungeonAnchors();
+        envelope.monumentAnchors = snapshot.monumentAnchors();
         envelope.borders = snapshot.borders();
         return GSON.toJson(envelope);
     }
@@ -168,9 +168,9 @@ public final class WorldSpaceSnapshotIO {
                 || envelope.territoryField.influences() == null) {
             throw new IllegalStateException("WorldSpaceSnapshot territoryField is missing or incomplete");
         }
-        if (envelope.settlements == null || envelope.dungeonAnchors == null || envelope.borders == null) {
+        if (envelope.settlements == null || envelope.monumentAnchors == null || envelope.borders == null) {
             throw new IllegalStateException(
-                    "WorldSpaceSnapshot is missing required arrays (settlements, dungeonAnchors, borders)"
+                    "WorldSpaceSnapshot is missing required arrays (settlements, monumentAnchors, borders)"
             );
         }
         TerritoryField safeField = new TerritoryField(
@@ -183,7 +183,7 @@ public final class WorldSpaceSnapshotIO {
                 envelope.worldExtent,
                 safeField,
                 List.copyOf(envelope.settlements),
-                List.copyOf(envelope.dungeonAnchors),
+                List.copyOf(envelope.monumentAnchors),
                 List.copyOf(envelope.borders)
         );
     }

@@ -3,20 +3,47 @@
   "defaultPhonologyStyle": "NEUTRAL",
   "biomePhonologyStyles": {
     "Tundra": "ICE_CAVE",
+    "Glacier": "ICE_CAVE",
+    "Ice-Caves": "ICE_CAVE",
+    "Boreal-Highlands": "ICE_CAVE",
     "Desert": "DESERT",
+    "Red-Dunes": "DESERT",
+    "Salt-Flats": "DESERT",
+    "Savanna": "DESERT",
     "Ocean": "MARITIME",
-    "Swamp": "MARITIME"
+    "Coral-Archipelago": "MARITIME",
+    "Fjord-Coast": "MARITIME",
+    "Swamp": "MARITIME",
+    "Mangrove-Delta": "MARITIME",
+    "Taiga": "NEUTRAL",
+    "Forest": "NEUTRAL",
+    "Temperate-Rainforest": "NEUTRAL",
+    "Plains": "NEUTRAL",
+    "Steppe": "NEUTRAL",
+    "Mountains": "NEUTRAL",
+    "Volcanic-Caldera": "NEUTRAL",
+    "Karst-Peaks": "NEUTRAL",
+    "Aether-Spire": "NEUTRAL"
   },
   "biomeKeywordRules": [
     { "keyword": "Ice", "style": "ICE_CAVE" },
+    { "keyword": "Glacier", "style": "ICE_CAVE" },
     { "keyword": "Tundra", "style": "ICE_CAVE" },
+    { "keyword": "Boreal", "style": "ICE_CAVE" },
     { "keyword": "Desert", "style": "DESERT" },
+    { "keyword": "Dune", "style": "DESERT" },
+    { "keyword": "Salt", "style": "DESERT" },
+    { "keyword": "Savanna", "style": "DESERT" },
     { "keyword": "Ocean", "style": "MARITIME" },
-    { "keyword": "Swamp", "style": "MARITIME" }
+    { "keyword": "Coast", "style": "MARITIME" },
+    { "keyword": "Fjord", "style": "MARITIME" },
+    { "keyword": "Archipelago", "style": "MARITIME" },
+    { "keyword": "Swamp", "style": "MARITIME" },
+    { "keyword": "Delta", "style": "MARITIME" }
   ],
   "countryNameSyllables": 3,
   "minRootSyllables": 2,
-  "maxRootSyllables": 3,
+  "maxRootSyllables": 4,
   "architectureStyles": [
     "Stepped Platforms",
     "Archways",
@@ -24,10 +51,23 @@
     "Ice-Vaults",
     "Sand-Dunes",
     "Sunken Wells",
-    "Floating Towers"
+    "Floating Towers",
+    "Stilt-Halls",
+    "Basalt Citadels",
+    "Timber Longhouses",
+    "Cliffside Terraces",
+    "Canal Colonnades",
+    "Glass Conservatories",
+    "Monolith Circles"
   ],
   "defaultDeities": [
     "The Great Spirit",
-    "The Void"
+    "The Void",
+    "The Tide-Weaver",
+    "The Hearth-Keeper",
+    "The Ashen Peak",
+    "The Pale Glacier",
+    "The Dune Sovereign",
+    "The Canopy Mother"
   ]
 }

@@ -8,7 +8,7 @@ public record WorldSpaceSnapshot(
         double worldExtent,
         TerritoryField territoryField,
         List<Settlement> settlements,
-        List<SiteAnchor> dungeonAnchors,
+        List<SiteAnchor> monumentAnchors,
         List<BorderSegment> borders
 ) {
     public record TerritoryField(
@@ -31,7 +31,7 @@ public record WorldSpaceSnapshot(
     }
 
     public record SiteAnchor(
-            String dungeonSiteId,
+            String monumentSiteId,
             String kind,
             double x,
             double y,
@@ -50,10 +50,10 @@ public record WorldSpaceSnapshot(
     ) {
     }
 
-    public record GeneratedWorldSpace(
+    public record Civilization(
             List<Culture> cultures,
             List<Polity> polities,
-            List<Dungeon> dungeons,
+            List<Monument> monuments,
             WorldSpaceSnapshot snapshot
     ) {
     }
@@ -69,11 +69,11 @@ public record WorldSpaceSnapshot(
     public record InitialWindowContext(
             long worldSeed,
             long geoSeed,
-            long dungeonSeed,
+            long monumentSeed,
             int eraCount,
             ChunkFieldSampler.BiomeSampler sampler,
             loi.doth.world.data.Settlement.SettlementFieldParams settlementParams,
-            GeneratedWorldSpace initialSpace
+            Civilization initialSpace
     ) {
     }
 

@@ -1,7 +1,7 @@
 package loi.doth.client;
 
-import loi.doth.world.engine.generation.config.HistoryConfigManager;
-import loi.doth.world.engine.generation.config.HistoryConfigManager.ValidationResult;
+import loi.doth.config.ConfigManager;
+import loi.doth.config.ConfigManager.ValidationResult;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.minecraft.client.Minecraft;
@@ -22,7 +22,7 @@ public class DothClient implements ClientModInitializer {
 		// This entrypoint is suitable for setting up client-specific logic, such as rendering.
         ScreenEvents.AFTER_INIT.register((client, screen, scaledWidth, scaledHeight) -> {
             if (screen instanceof CreateWorldScreen) {
-                List<ValidationResult> result = HistoryConfigManager.validateAllFailures();
+                List<ValidationResult> result = ConfigManager.validateAllFailures();
                 if (!result.isEmpty()) {
                     client.execute(() -> client.gui.setScreen(new MissingGeoConfigScreen(screen, result)));
                 }

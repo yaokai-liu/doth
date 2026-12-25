@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "settlements": {
+    "cellSizeChunks": 40,
+    "minSpacingChunks": 72.0,
+    "minSuitability": 0.28,
+    "spawnChance": 0.84,
+    "cellMargin": 0.12,
+    "resourceWeight": 0.62,
+    "priorityScoreWeight": 0.60,
+    "priorityJitterWeight": 0.40,
+    "influenceScaleChunks": 22.0,
+    "minClaimThreshold": 0.34,
+    "initialInfluenceFactor": 0.44
+  },
+  "migration": {
+    "minOutpostDistance": 22.0,
+    "maxOutpostDistance": 84.0,
+    "outpostAttempts": 24,
+    "ownTerritoryPenalty": 0.36,
+    "foreignTerritoryPenalty": 0.78,
+    "territoryCheckRadius": 56.0,
+    "minPresenceFactor": 0.05,
+    "minSiteWeight": 0.08,
+    "pushMaturityWeight": 0.55,
+    "pushForeignWeight": 0.45,
+    "pullGainScale": 1.55,
+    "baseMigrationChance": 0.10,
+    "migrationPushCoeff": 0.48,
+    "migrationPullCoeff": 0.46,
+    "minMigrationChance": 0.04,
+    "maxMigrationChance": 0.94
+  }
+}

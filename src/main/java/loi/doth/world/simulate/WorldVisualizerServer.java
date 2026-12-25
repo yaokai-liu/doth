@@ -4,15 +4,11 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import loi.doth.world.engine.generation.WorldGenerator;
+import loi.doth.config.*;
+import loi.doth.world.data.*;
 import loi.doth.world.data.WorldSpaceSnapshot.WorldGenerationResult;
-import loi.doth.world.engine.generation.config.*;
-import loi.doth.world.data.Dungeon;
-import loi.doth.world.data.Figure;
-import loi.doth.world.data.Geography;
-import loi.doth.world.data.HistoryArchive;
-import loi.doth.world.data.Polity;
-import loi.doth.world.data.WorldSpaceSnapshot;
+import loi.doth.world.engine.generation.WorldGenerator;
+import loi.doth.world.simulate.ChunkFieldRenderer.NamingDisplay;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -31,41 +27,42 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import static loi.doth.Doth.MOD_ID;
 
-public final class HistoryVisualizerServer {
+public final class WorldVisualizerServer {
     public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
     private static final Gson GSON = new GsonBuilder().create();
     private static final Map<Long, WorldGenerationResult> WORLD_CACHE = new ConcurrentHashMap<>();
-    private static final String DEFAULT_REPO_URL = "https://github.com/yaokai-liu";
+    private static final String DEFAULT_REPO_URL = "https://github.com";
 
-    private HistoryVisualizerServer() {
+    private WorldVisualizerServer() {
     }
 
     static void main(String[] args) throws IOException {
         int port = args.length > 0 ? Integer.parseInt(args[0]) : 8765;
         String host = args.length > 1 ? args[1] : "127.0.0.1";
         Path configDir = args.length > 2 ? Paths.get(args[2]) : Paths.get("config/doth");
-        HistoryConfigManager.configure(configDir, DEFAULT_REPO_URL);
-        HistoryConfigManager.registerAll(
+        ConfigManager.configure(configDir, DEFAULT_REPO_URL);
+        ConfigManager.registerAll(
                 GeographyGenConfig.SPEC,
                 CultureGenConfig.SPEC,
                 PolityGenConfig.SPEC,
                 FigureGenConfig.SPEC,
-                DungeonGenConfig.SPEC,
+                MonumentGenConfig.SPEC,
                 EvolutionConfig.SPEC,
-                WorldSpaceConfig.SPEC
+                CivilizationConfig.SPEC
         );
-        List<HistoryConfigManager.ValidationResult> failures = HistoryConfigManager.validateAllFailures();
+        List<ConfigManager.ValidationResult> failures = ConfigManager.validateAllFailures();
         if (!failures.isEmpty()) {
-            for (HistoryConfigManager.ValidationResult failure : failures) {
+            for (ConfigManager.ValidationResult failure : failures) {
                 LOGGER.error("Invalid history config:\n{}", failure.toPlainMessage());
             }
             System.exit(1);
         }
 
         HttpServer server = HttpServer.create(new InetSocketAddress(host, port), 0);
-        server.createContext("/", HistoryVisualizerServer::handleIndex);
-        server.createContext("/api/chunks", HistoryVisualizerServer::handleChunks);
-        server.createContext("/api/world", HistoryVisualizerServer::handleWorld);
+        server.createContext("/", WorldVisualizerServer::handleIndex);
+        server.createContext("/api/chunks", WorldVisualizerServer::handleChunks);
+        server.createContext("/api/world", WorldVisualizerServer::handleWorld);
+        server.createContext("/visualizer.js", WorldVisualizerServer::handleScript);
         int workers = Math.max(2, Runtime.getRuntime().availableProcessors());
         server.setExecutor(java.util.concurrent.Executors.newFixedThreadPool(workers));
         server.start();
@@ -77,6 +74,12 @@ public final class HistoryVisualizerServer {
         Path pageTemplate = Paths.get("src", "main", "resources", "assets", "doth", "visualizer", "index.html");
         byte[] body = Files.readString(pageTemplate, StandardCharsets.UTF_8).getBytes(StandardCharsets.UTF_8);
         sendJsonOrHtml(exchange, 200, "text/html; charset=utf-8", body);
+    }
+
+    private static void handleScript(HttpExchange exchange) throws IOException {
+        Path scriptPath = Paths.get("src", "main", "resources", "assets", "doth", "visualizer", "visualizer.js");
+        byte[] body = Files.readString(scriptPath, StandardCharsets.UTF_8).getBytes(StandardCharsets.UTF_8);
+        sendJsonOrHtml(exchange, 200, "application/javascript; charset=utf-8", body);
     }
 
     private static void handleChunks(HttpExchange exchange) throws IOException {
@@ -93,13 +96,10 @@ public final class HistoryVisualizerServer {
         try {
             if (refresh) {
                 WORLD_CACHE.remove(worldSeed);
+                WorldGenerator.clearWindowCache();
             }
-            WorldGenerationResult world = WORLD_CACHE.computeIfAbsent(
-                    worldSeed,
-                    WorldGenerator::generateWorldHistoryWithSpace
-            );
             byte[] body = ChunkFieldRenderer
-                    .renderChunkWindowJson(world, ox, oz, size, step, era)
+                    .renderChunkWindowJson(worldSeed, ox, oz, size, step, era)
                     .getBytes(StandardCharsets.UTF_8);
             sendJsonOrHtml(exchange, 200, "application/json; charset=utf-8", body);
         } catch (RuntimeException e) {
@@ -139,12 +139,16 @@ public final class HistoryVisualizerServer {
     private static WorldApiPayload toPayload(WorldGenerationResult result) {
         HistoryArchive archive = result.archive();
         List<CultureSummary> cultures = archive.getCultures().stream()
-                .map(c -> new CultureSummary(
-                        c.name(),
-                        c.culturalRoot(),
-                        c.architecturalMotif(),
-                        c.colorPalette()
-                ))
+                .map(c -> {
+                    NamingDisplay display = ChunkFieldRenderer.resolveCultureDisplay(c);
+                    return new CultureSummary(
+                            display.name(),
+                            display.ipa(),
+                            c.culturalRoot(),
+                            c.architecturalMotif(),
+                            display.color()
+                    );
+                })
                 .toList();
 
         return new WorldApiPayload(
@@ -154,13 +158,14 @@ public final class HistoryVisualizerServer {
                 cultures,
                 archive.getPolities(),
                 archive.getFigures(),
-                archive.getDungeons(),
+                archive.getMonuments(),
                 result.spaceSnapshot()
         );
     }
 
     private record CultureSummary(
             String name,
+            String ipa,
             String culturalRoot,
             String architectureStyle,
             String colorHex
@@ -174,7 +179,7 @@ public final class HistoryVisualizerServer {
             List<CultureSummary> cultures,
             List<Polity> polities,
             List<Figure> figures,
-            List<Dungeon> dungeons,
+            List<Monument> monuments,
             WorldSpaceSnapshot space
     ) {
     }

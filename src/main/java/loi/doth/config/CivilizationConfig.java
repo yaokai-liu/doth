@@ -1,53 +1,17 @@
-package loi.doth.world.engine.generation.config;
+package loi.doth.config;
 
-import loi.doth.world.engine.generation.config.HistoryConfigManager.ConfigSpec;
-import loi.doth.world.engine.generation.config.HistoryConfigManager;
+import loi.doth.config.ConfigManager.ConfigSpec;
 
 import java.nio.file.Path;
-import java.util.Map;
 
-public class WorldSpaceConfig {
-    public static final String FILE_NAME = "worldspace.cfg.json";
-    public static final ConfigSpec<WorldSpaceConfig> SPEC =
-            HistoryConfigManager.register(FILE_NAME, WorldSpaceConfig.class, WorldSpaceConfig::validate);
+public class CivilizationConfig {
+    public static final String FILE_NAME = "civilization.cfg.json";
+    public static final ConfigSpec<CivilizationConfig> SPEC =
+            ConfigManager.register(FILE_NAME, CivilizationConfig.class, CivilizationConfig::validate);
 
     public Integer schemaVersion;
-    public SamplerSettings sampler;
     public SettlementSettings settlements;
     public MigrationSettings migration;
-
-    public static class SamplerSettings {
-        public Map<String, Double> biomeSuitability;
-        public Double continentalFreq;
-        public Double tempFreq;
-        public Double tempOffsetX;
-        public Double tempOffsetZ;
-        public Double frostFreq;
-        public Double frostOffsetX;
-        public Double frostOffsetZ;
-        public Double oceanThreshold;
-        public Double coastThreshold;
-        public Double iceTempThreshold;
-        public Double iceFrostThreshold;
-        public Double desertTempThreshold;
-        public Double mountainContinentalThreshold;
-        public Double forestFrostThreshold;
-        public Integer fbmOctaves;
-        public Double fbmInitialAmp;
-        public Double fbmLacunarity;
-        public Double fbmGain;
-        public Double preferredStyleCost;
-        public Double nonMaritimeOceanCost;
-        public Double mountainCost;
-        public Double defaultBiomeCost;
-        public Double warpFreq;
-        public Double warpAmplitude;
-        public Double resourceVeinFreq;
-        public Double resourceVeinOffsetX;
-        public Double resourceVeinOffsetZ;
-        public Double resourceVeinWeight;
-        public Map<String, Double> biomeResourceBonus;
-    }
 
     public static class SettlementSettings {
         public Integer cellSizeChunks;
@@ -82,28 +46,18 @@ public class WorldSpaceConfig {
         public Double maxMigrationChance;
     }
 
-    public static WorldSpaceConfig loadStrict() {
-        return HistoryConfigManager.loadStrict(SPEC);
+    public static CivilizationConfig loadStrict() {
+        return ConfigManager.loadStrict(SPEC);
     }
 
-    private static void validate(WorldSpaceConfig cfg, Path path, String url) {
-        HistoryConfigManager.require(cfg.schemaVersion != null && cfg.schemaVersion == 1,
+    private static void validate(CivilizationConfig cfg, Path path, String url) {
+        ConfigManager.require(cfg.schemaVersion != null && cfg.schemaVersion == 1,
                 FILE_NAME, path, "Expected schemaVersion = 1.", url);
 
-        SamplerSettings sa = cfg.sampler;
-        HistoryConfigManager.require(sa != null && sa.biomeSuitability != null && sa.biomeResourceBonus != null,
-                FILE_NAME, path, "sampler section and biome maps are required.", url);
-        HistoryConfigManager.require(sa.fbmOctaves != null && sa.fbmOctaves >= 1
-                        && isPositive(sa.continentalFreq) && isPositive(sa.tempFreq) && isPositive(sa.frostFreq)
-                        && isPositive(sa.preferredStyleCost) && isPositive(sa.nonMaritimeOceanCost)
-                        && isPositive(sa.mountainCost) && isPositive(sa.defaultBiomeCost)
-                        && isNonNegative(sa.warpAmplitude) && isUnit(sa.resourceVeinWeight),
-                FILE_NAME, path, "Invalid sampler noise, cost or resource parameters.", url);
-
         SettlementSettings st = cfg.settlements;
-        HistoryConfigManager.require(st != null && st.cellSizeChunks != null && st.cellSizeChunks >= 16,
+        ConfigManager.require(st != null && st.cellSizeChunks != null && st.cellSizeChunks >= 16,
                 FILE_NAME, path, "settlements.cellSizeChunks must be >= 16.", url);
-        HistoryConfigManager.require(isPositive(st.minSpacingChunks)
+        ConfigManager.require(isPositive(st.minSpacingChunks)
                         && isUnit(st.minSuitability) && isUnit(st.spawnChance)
                         && st.cellMargin != null && st.cellMargin >= 0.0 && st.cellMargin < 0.45
                         && isUnit(st.resourceWeight)
@@ -113,9 +67,9 @@ public class WorldSpaceConfig {
                 FILE_NAME, path, "Invalid settlements parameters.", url);
 
         MigrationSettings m = cfg.migration;
-        HistoryConfigManager.require(m != null && m.outpostAttempts != null && m.outpostAttempts >= 1,
+        ConfigManager.require(m != null && m.outpostAttempts != null && m.outpostAttempts >= 1,
                 FILE_NAME, path, "migration.outpostAttempts must be >= 1.", url);
-        HistoryConfigManager.require(isNonNegative(m.minOutpostDistance)
+        ConfigManager.require(isNonNegative(m.minOutpostDistance)
                         && isPositive(m.maxOutpostDistance)
                         && m.maxOutpostDistance >= m.minOutpostDistance
                         && isUnit(m.ownTerritoryPenalty) && isUnit(m.foreignTerritoryPenalty)
